@@ -252,4 +252,4 @@ def test_runner_passes_the_adapter_env_to_the_executor(tmp_path):
     assert len(fake.envs) == 2
     for cmd, env in zip(fake.calls, fake.envs, strict=True):
         out_dir = _lcov_path(cmd).parent
-        assert env == {"COVERAGE_FILE": str(out_dir / ".coverage")}
+        assert env == {"COVERAGE_FILE": str(out_dir / ".coverage"), "PYTHONDONTWRITEBYTECODE": "1"}

@@ -64,3 +64,13 @@ def test_uncovered_blocks_split_on_covered_line():
 
 def test_uncovered_blocks_ignore_unchanged_and_uninstrumented_only():
     assert uncovered_blocks({1: 0, 5: 0}, {2, 3}) == []
+
+
+def test_uncovered_blocks_split_on_covered_unchanged_lines_between_changes():
+    hits = {10: 0, **{n: 1 for n in range(11, 40)}, 40: 0}
+    assert uncovered_blocks(hits, {10, 40}) == [(10, 10), (40, 40)]
+
+
+def test_uncovered_blocks_bridge_unchanged_lines_that_are_also_uncovered():
+    hits = {10: 0, 11: 0, 12: 0}
+    assert uncovered_blocks(hits, {10, 12}) == [(10, 12)]

@@ -53,8 +53,9 @@ class PythonAdapter:
         ]
 
     def coverage_env(self, out_dir: Path) -> dict[str, str]:
-        # Keep coverage.py's data file out of the project tree, apart per test file.
-        return {"COVERAGE_FILE": str(out_dir / ".coverage")}
+        # Keep coverage.py's data file out of the project tree, apart per test file,
+        # and the target's own bytecode (__pycache__/) out of it too.
+        return {"COVERAGE_FILE": str(out_dir / ".coverage"), "PYTHONDONTWRITEBYTECODE": "1"}
 
     def lcov_path(self, out_dir: Path) -> Path:
         return out_dir / "lcov.info"

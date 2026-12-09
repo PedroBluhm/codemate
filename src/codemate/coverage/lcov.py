@@ -66,20 +66,22 @@ def union(maps: Iterable[CoverageMap]) -> CoverageMap:
 def uncovered_blocks(hits: LineHits, changed: set[int]) -> list[tuple[int, int]]:
     """Maximal runs of changed, uncovered lines.
 
-    Lines absent from ``hits`` are not instrumented and do not break a run; a
-    covered instrumented line does.
+    A run starts and ends on changed, instrumented, uncovered lines. Any covered
+    instrumented line breaks it, changed or not; lines absent from ``hits`` are
+    not instrumented and do not.
     """
     blocks: list[tuple[int, int]] = []
     start: int | None = None
     last = 0
-    for number in sorted(changed):
-        if number not in hits:
+    for number in range(min(changed, default=1), max(changed, default=0) + 1):
+        count = hits.get(number)
+        if count is None:
             continue
-        if hits[number] > 0:
+        if count > 0:
             if start is not None:
                 blocks.append((start, last))
                 start = None
-        else:
+        elif number in changed:
             if start is None:
                 start = number
             last = number

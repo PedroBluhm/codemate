@@ -130,4 +130,7 @@ def test_python_interpreter_prefers_override_then_root_venv(tmp_path):
 
 def test_coverage_env_is_supplied_by_the_adapter(tmp_path):
     assert ADAPTERS["typescript"].coverage_env(tmp_path) == {}
-    assert ADAPTERS["python"].coverage_env(tmp_path) == {"COVERAGE_FILE": str(tmp_path / ".coverage")}
+    assert ADAPTERS["python"].coverage_env(tmp_path) == {
+        "COVERAGE_FILE": str(tmp_path / ".coverage"),
+        "PYTHONDONTWRITEBYTECODE": "1",  # no __pycache__/ in the target tree
+    }
