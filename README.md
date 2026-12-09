@@ -21,14 +21,15 @@ Requires Python 3.11 or newer.
 ### External tools
 
 - `git`, always.
-- Node.js and `npx`, for `jscpd` (duplication) and ESLint (lint of JavaScript/TypeScript roots).
+- Node.js and `npx`. Duplication runs `npx --yes jscpd@4`, which downloads jscpd on first use (network access needed once).
+- The target project's own linter: ESLint for JavaScript/TypeScript roots and ruff for Python roots. ESLint must already be installed in the target: Codemate runs `npx --no eslint` and never downloads it. ruff runs as `python -m ruff` with the root's interpreter, else as `ruff` from PATH. A root is linted only when a linter config exists in its directory or a parent directory up to the repo top (`eslint.config.*`, `.eslintrc*` or `eslintConfig` in `package.json`; `ruff.toml`, `.ruff.toml` or `[tool.ruff]` in `pyproject.toml`); otherwise lint is skipped with that reason.
 - The target project's own test runner and coverage provider: `@vitest/coverage-v8` for Vitest projects, `pytest-cov` for pytest projects. For Python targets, `[tests."<root>"].python` in `codemate.toml` selects the interpreter that has them.
 
 A phase whose tool is missing is recorded as failed or skipped in the run; the other phases still run.
 
 ## Commands
 
-All commands accept `--repo PATH` (default: current directory). Every command except `review` also accepts `--run ID` (default: `latest`). Usage and configuration errors print a message to stderr and exit with code 2.
+All commands accept `--repo PATH` (default: current directory); any directory inside the repo works, as Codemate uses the git top level. Every command except `review` also accepts `--run ID` (default: `latest`). Usage and configuration errors, and a `--repo` that is not inside a git repository, print a message to stderr and exit with code 2.
 
 ### `codemate review`
 
@@ -41,7 +42,7 @@ Creates a run, runs the enabled phases per project root in parallel, writes the 
 - `--base REF`: diff against this ref (default: `base` from config, `main`).
 - `--all`: review every file instead of only the changed ones.
 - `--phases`: comma-separated phase numbers to run (default: all enabled).
-- `--jobs N`: parallel workers (default: `jobs` from config, else the CPU count).
+- `--jobs N`: parallel workers, 1 or more (default: `jobs` from config, else the CPU count).
 
 ### `codemate findings`
 
@@ -121,7 +122,7 @@ max_annotations = 150          # annotation budget; env CODEMATE_AGENT_MAX_ANNOT
 [tests."apps/api"]             # per project root ("." style roots normalize to the repo root)
 command = "pytest"             # test command override
 build = "npm run build"        # build step before tests
-files = ["tests/unit"]         # restrict which test files run
+files = ["tests/unit/**/test_*.py"]  # restrict which test files run
 python = "C:/path/to/python"   # interpreter with pytest-cov
 
 [mutation]                     # reserved for M2
@@ -135,9 +136,11 @@ report = "..."
 
 The defaults shown are the real defaults except where a line is an example (`ignore`, `jobs`, `[tests]`, `[nplusone]`).
 
+Globs match the whole path, not a suffix: `ignore` patterns match repo-relative paths and `[tests] files` patterns match paths relative to the root, so write `**/` to match at any depth (`**/test_*.py`, not `test_*.py`).
+
 ## Runs
 
-Each review writes to `<repo>/.codemate/runs/<id>/`, where `<id>` is a UTC timestamp such as `2026-12-08T14-30-00Z`. `<repo>/.codemate/runs/LATEST` names the newest run. Add `.codemate/` to the project's `.gitignore`.
+Each review writes to `<repo>/.codemate/runs/<id>/`, where `<id>` is a UTC timestamp such as `2026-12-08T14-30-00Z`. `<repo>/.codemate/runs/LATEST` names the newest run. `.codemate/` ignores itself (Codemate writes `.codemate/.gitignore` when it is missing), so runs never show up in `git status` or in a later review.
 
 | File | Content |
 |---|---|
@@ -157,7 +160,7 @@ Each review writes to `<repo>/.codemate/runs/<id>/`, where `<id>` is a UTC times
 | `CM-DUP` | 3 | jscpd duplication |
 | `CM-SMELL-AI` | 3 | agent (`add-finding`) |
 | `CM-COV` | 4 | coverage of changed lines and functions |
-| `CM-LINT` | 4 | ESLint, or the Python linter |
+| `CM-LINT` | 4 | the project's own linter: ESLint (JavaScript/TypeScript) or ruff (Python) |
 | `CM-CONV` | 4 | agent (`add-finding`) |
 | `CM-N1-SUSPECT` | 5 | agent (`add-finding`) |
 
