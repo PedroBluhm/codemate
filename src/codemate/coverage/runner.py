@@ -78,7 +78,9 @@ def _store_cache(path: Path, coverage: CoverageMap, test_map: TestMap) -> None:
 
 
 def _execute(ctx: PhaseContext, root_dir: Path, run: _Run) -> None:
-    run.result = ctx.executor.run(run.cmd, cwd=root_dir, timeout=RUN_TIMEOUT_S)
+    # Keep coverage.py's data file out of the project tree (and apart per test file).
+    env = {"COVERAGE_FILE": str(run.lcov.parent / ".coverage")}
+    run.result = ctx.executor.run(run.cmd, cwd=root_dir, env=env, timeout=RUN_TIMEOUT_S)
 
 
 def _build_test_map(
