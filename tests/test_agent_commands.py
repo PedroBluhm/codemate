@@ -170,3 +170,32 @@ def test_render_prints_both_paths(repo, capsys):
     md, html = out.splitlines()
     assert code == 0 and Path(md).name == "report.md" and Path(html).name == "report.html"
     assert Path(md).is_absolute() and Path(md).exists() and Path(html).exists()
+
+
+def test_add_finding_rejects_paths_outside_repo(repo, capsys):
+    (repo.parent / "outside.py").write_text("x\n", encoding="utf-8")
+    base = ["--rule", "CM-CONV", "--line", "1", "--title", "t", "--why", "w", "--fix", "f"]
+    for bad in ("../outside.py", str(repo.parent / "outside.py")):
+        code, _, err = _run(repo, capsys, "add-finding", "--file", bad, *base)
+        assert code == 2 and "outside the repo" in err
+    assert RunStore(repo).resolve().read_agent_findings() == []
+
+
+def test_annotate_rejects_location_outside_repo(repo, capsys):
+    code, *_ = _run(repo, capsys, "annotate", "CM-CPLX-00000001", "--verdict", "noise",
+                    "--why", "w", "--location", "../x.py:3")
+    assert code == 2
+
+
+def test_backslash_paths_are_normalized(repo, capsys):
+    code, _, _ = _run(repo, capsys, "add-finding", "--rule", "CM-CONV", "--file", "pkg\\a.py",
+                        "--line", "2", "--title", "bs", "--why", "w", "--fix", "f")
+    assert code == 0
+    [f] = RunStore(repo).resolve().read_agent_findings()
+    assert f.location.file == "pkg/a.py"
+
+
+def test_malformed_config_exits_2(repo, capsys):
+    (repo / "codemate.toml").write_text("[agent\n", encoding="utf-8")
+    code, _, err = _run(repo, capsys, "findings", "--pending")
+    assert code == 2 and err.strip()

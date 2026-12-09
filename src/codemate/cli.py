@@ -7,7 +7,7 @@ import os
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from codemate import __version__
 from codemate.bundle import UnknownFinding, all_findings, context_bundle
@@ -105,13 +105,14 @@ def _run_review(args: argparse.Namespace) -> int:
 
 
 def _repo_relative(repo: Path, file: str) -> str:
-    path = Path(file)
-    if path.is_absolute():
-        try:
-            path = path.resolve().relative_to(repo)
-        except ValueError:
-            raise CommandError(f"file is outside the repo: {file}") from None
-    return path.as_posix().removeprefix("./")
+    """Normalize ``file`` to a repo-relative POSIX path; reject anything outside the repo."""
+    text = file.replace("\\", "/")
+    full = Path(text) if PurePosixPath(text).is_absolute() or Path(text).is_absolute() else repo / text
+    try:
+        rel = Path(os.path.normpath(full)).relative_to(repo)
+    except ValueError:
+        raise CommandError(f"file is outside the repo: {file}") from None
+    return rel.as_posix()
 
 
 def _open_run(args: argparse.Namespace) -> tuple[Path, RunHandle]:
@@ -120,6 +121,13 @@ def _open_run(args: argparse.Namespace) -> tuple[Path, RunHandle]:
         return repo, RunStore(repo).resolve(args.run)
     except RunNotFound:
         raise CommandError(f"no run found: {args.run}") from None
+
+
+def _max_annotations(repo: Path) -> int:
+    try:
+        return load_config(repo, {}, os.environ).max_annotations
+    except ConfigError as e:
+        raise CommandError(str(e)) from None
 
 
 def _cmd_findings(args: argparse.Namespace) -> int:
@@ -132,7 +140,7 @@ def _cmd_findings(args: argparse.Namespace) -> int:
     if args.pending:
         annotations = handle.read_annotations()
         pending = [f for f in findings if f.origin != "agent" and f.id not in annotations]
-        budget_max = load_config(repo, {}, os.environ).max_annotations
+        budget_max = _max_annotations(repo)
         remaining = max(0, budget_max - len(annotations))
         findings = pending[:remaining]
         beyond = len(pending) - len(findings)
