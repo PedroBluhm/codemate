@@ -1,0 +1,172 @@
+"""Agent-facing commands: findings, show, annotate, add-finding, render."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from codemate.cli import main
+from codemate.model import (
+    Evidence,
+    Finding,
+    Location,
+    RunInfo,
+    Scope,
+    Severity,
+)
+from codemate.scope.git import ChangeSet
+from codemate.store import RunStore
+
+SRC = "".join(f"line{i}\n" for i in range(1, 41))
+
+
+def _finding(id, rule, sev, file, line, scope, title="t", details=None, end=None):
+    return Finding(
+        id, 0, rule, sev, "python", Location(file, line, end or line), scope, title,
+        f"message for {id}", Evidence("lizard", None, details or {}),
+    )
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "repo"
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg" / "a.py").write_text(SRC, encoding="utf-8")
+    (root / "pkg" / "b.py").write_text(SRC, encoding="utf-8")
+    info = RunInfo("run1", "ended", "changed", "main", "a" * 40, "b" * 40, False, [], [])
+    handle = RunStore(root).create_run(info)
+    handle.write_json(
+        "changes.json",
+        ChangeSet("changed", "main", "a" * 40, "b" * 40, False, ["pkg/a.py"], {"pkg/a.py": {19, 20}}).to_dict(),
+    )
+    handle.append_findings([
+        _finding("CM-CPLX-00000001", "CM-CPLX", Severity.HIGH, "pkg/a.py", 20, Scope.CHANGED_LINES,
+                 "Complexity 14", {"ccn": 14, "nloc": 20, "params": 2}),
+        _finding("CM-CPLX-00000002", "CM-CPLX", Severity.MEDIUM, "pkg/a.py", 3, Scope.CHANGED_FILE, details={"ccn": 11, "nloc": 9, "params": 1}),
+        _finding("CM-LONG-00000003", "CM-LONG", Severity.LOW, "pkg/b.py", 5, Scope.UNCHANGED, details={"ccn": 1, "nloc": 1, "params": 1}),
+        _finding("CM-LINT-00000004", "CM-LINT", Severity.MEDIUM, "pkg/b.py", 9, Scope.UNCHANGED, details={"ccn": 1, "nloc": 1, "params": 1}),
+        _finding("CM-DUP-00000005", "CM-DUP", Severity.MEDIUM, "pkg/a.py", 19, Scope.CHANGED_LINES,
+                 "Dup", {"other": {"file": "pkg/b.py", "start_line": 30, "end_line": 31}, "lines": 2}, end=20),
+    ])
+    return root
+
+
+def _run(repo, capsys, *args):
+    code = main([args[0], "--repo", str(repo), *args[1:]])
+    cap = capsys.readouterr()
+    return code, cap.out, cap.err
+
+
+def _config(repo, n):
+    (repo / "codemate.toml").write_text(f"[agent]\nmax_annotations = {n}\n", encoding="utf-8")
+
+
+def test_findings_lists_all_in_sort_order_without_footer(repo, capsys):
+    code, out, _ = _run(repo, capsys, "findings")
+    ids = [line.split("  ")[0] for line in out.splitlines()]
+    assert code == 0
+    assert ids == ["CM-CPLX-00000001", "CM-DUP-00000005", "CM-CPLX-00000002",
+                   "CM-LINT-00000004", "CM-LONG-00000003"]
+    assert out.splitlines()[0] == "CM-CPLX-00000001  high  changed_lines  pkg/a.py:20  Complexity 14"
+
+
+def test_min_severity_filters(repo, capsys):
+    _, out, _ = _run(repo, capsys, "findings", "--min-severity", "medium")
+    assert "CM-LONG-00000003" not in out and "CM-LINT-00000004" in out
+
+
+def test_pending_respects_budget(repo, capsys):
+    _config(repo, 3)
+    assert _run(repo, capsys, "annotate", "CM-CPLX-00000001", "--verdict", "noise", "--why", "w")[0] == 0
+    code, out, _ = _run(repo, capsys, "findings", "--pending")
+    lines = out.splitlines()
+    assert code == 0 and len(lines) == 3
+    assert "CM-CPLX-00000001" not in out
+    assert lines[-1] == "# 2 pending shown, 2 more beyond the annotation budget"
+
+
+def test_pending_footer_when_all_fit_and_when_budget_used(repo, capsys):
+    _, out, _ = _run(repo, capsys, "findings", "--pending")
+    assert out.splitlines()[-1] == "# 5 pending"
+    _config(repo, 1)
+    _run(repo, capsys, "annotate", "CM-CPLX-00000001", "--verdict", "noise", "--why", "w")
+    _, out, _ = _run(repo, capsys, "findings", "--pending")
+    assert out.splitlines() == ["# annotation budget used up (1)"]
+
+
+def test_unknown_run_exits_2(repo, capsys):
+    code, _, err = _run(repo, capsys, "findings", "--run", "nope")
+    assert code == 2 and err.strip() == "no run found: nope"
+
+
+def test_show_marks_changed_lines_and_includes_evidence(repo, capsys):
+    code, out, _ = _run(repo, capsys, "show", "CM-CPLX-00000001")
+    assert code == 0
+    assert out.splitlines()[0] == "CM-CPLX-00000001  CM-CPLX  high  changed_lines"
+    assert "pkg/a.py:20" in out
+    assert "> 20  line20" in out and "> 19  line19" in out
+    assert "  18  line18" in out and "line10" in out and "line9" not in out and "line30" in out
+    assert '"ccn": 14' in out
+
+
+def test_show_dup_includes_other_location(repo, capsys):
+    _, out, _ = _run(repo, capsys, "show", "CM-DUP-00000005")
+    assert "pkg/b.py:30-31" in out and "line40" in out
+
+
+def test_show_missing_file(repo, capsys):
+    (repo / "pkg" / "b.py").unlink()
+    _, out, _ = _run(repo, capsys, "show", "CM-LONG-00000003")
+    assert "(file not found: pkg/b.py)" in out
+
+
+def test_show_unknown_id_exits_2(repo, capsys):
+    code, _, err = _run(repo, capsys, "show", "CM-X-1")
+    assert code == 2 and err.strip() == "unknown finding CM-X-1"
+
+
+def test_annotate_relevant_requires_fix(repo, capsys):
+    code, _, err = _run(repo, capsys, "annotate", "CM-CPLX-00000001", "--verdict", "relevant", "--why", "w")
+    assert code == 2 and err
+    assert RunStore(repo).resolve().read_annotations() == {}
+
+
+def test_annotate_appends_with_overrides(repo, capsys):
+    code, *_ = _run(repo, capsys, "annotate", "CM-CPLX-00000001", "--verdict", "relevant",
+                    "--why", "w", "--fix", "f", "--severity", "low", "--location", "pkg/a.py:25")
+    a = RunStore(repo).resolve().read_annotations()["CM-CPLX-00000001"]
+    assert code == 0 and a.fix == "f" and a.severity_override == Severity.LOW
+    assert a.location_override == Location("pkg/a.py", 25, 25) and a.created_at.endswith("+00:00")
+
+
+def test_annotate_unknown_id_and_bad_location_exit_2(repo, capsys):
+    assert _run(repo, capsys, "annotate", "nope", "--verdict", "noise", "--why", "w")[0] == 2
+    assert _run(repo, capsys, "annotate", "CM-CPLX-00000001", "--verdict", "noise", "--why", "w",
+                "--location", "pkg/a.py:x")[0] == 2
+
+
+def test_add_finding_rejects_tool_rules_and_missing_file(repo, capsys):
+    base = ["--line", "3", "--title", "t", "--why", "w", "--fix", "f"]
+    assert _run(repo, capsys, "add-finding", "--rule", "CM-CPLX", "--file", "pkg/a.py", *base)[0] == 2
+    assert _run(repo, capsys, "add-finding", "--rule", "CM-CONV", "--file", "pkg/zzz.py", *base)[0] == 2
+
+
+def test_add_finding_classifies_scope_and_self_annotates(repo, capsys):
+    code, out, _ = _run(repo, capsys, "add-finding", "--rule", "CM-SMELL-AI", "--file", "pkg\\a.py",
+                        "--line", "18", "--end-line", "19", "--title", "God method", "--why", "w", "--fix", "f")
+    fid = out.strip()
+    handle = RunStore(repo).resolve()
+    [f] = handle.read_agent_findings()
+    assert code == 0 and f.id == fid and f.origin == "agent" and f.phase == 3
+    assert f.scope == Scope.CHANGED_LINES and f.severity == Severity.MEDIUM
+    assert f.location == Location("pkg/a.py", 18, 19)
+    assert handle.read_annotations()[fid].verdict == "relevant"
+    _, out, _ = _run(repo, capsys, "findings", "--pending")
+    assert fid not in out
+
+
+def test_render_prints_both_paths(repo, capsys):
+    code, out, _ = _run(repo, capsys, "render")
+    md, html = out.splitlines()
+    assert code == 0 and Path(md).name == "report.md" and Path(html).name == "report.html"
+    assert Path(md).is_absolute() and Path(md).exists() and Path(html).exists()
