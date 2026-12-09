@@ -66,6 +66,24 @@ def make_repo(
     return repo
 
 
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _read_tree(root: Path) -> dict[str, str | None]:
+    files: dict[str, str | None] = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and "__pycache__" not in path.parts:
+            files[path.relative_to(root).as_posix()] = path.read_bytes().decode("utf-8")
+    return files
+
+
+def make_fixture_repo(name: str, tmp_path: Path) -> Path:
+    """A repo on ``feature`` built from ``tests/fixtures/<name>``: ``base/`` on main, ``head/`` on top."""
+    return make_repo(
+        tmp_path, _read_tree(FIXTURES / name / "base"), _read_tree(FIXTURES / name / "head")
+    )
+
+
 class FakeExecutor:
     """Test double for ``CommandExecutor``: first matching rule answers, else 127.
 

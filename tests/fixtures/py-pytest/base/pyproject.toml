@@ -1,0 +1,9 @@
+[project]
+name = "billing"
+version = "0.1.0"
+
+[tool.ruff.lint]
+select = ["F"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

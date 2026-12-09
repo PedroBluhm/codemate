@@ -22,3 +22,6 @@ include = ["src/codemate/render/templates/*.j2"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["slow: runs real external tools"]
+
+[tool.ruff]
+extend-exclude = ["tests/fixtures"]
