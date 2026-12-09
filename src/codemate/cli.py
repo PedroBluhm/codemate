@@ -107,9 +107,10 @@ def _run_review(args: argparse.Namespace) -> int:
 def _repo_relative(repo: Path, file: str) -> str:
     """Normalize ``file`` to a repo-relative POSIX path; reject anything outside the repo."""
     text = file.replace("\\", "/")
-    full = Path(text) if PurePosixPath(text).is_absolute() or Path(text).is_absolute() else repo / text
+    path = Path(text)
+    full = path if path.is_absolute() or PurePosixPath(text).is_absolute() else repo / path
     try:
-        rel = Path(os.path.normpath(full)).relative_to(repo)
+        rel = full.resolve().relative_to(repo.resolve())
     except ValueError:
         raise CommandError(f"file is outside the repo: {file}") from None
     return rel.as_posix()

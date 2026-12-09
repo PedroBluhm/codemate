@@ -182,9 +182,9 @@ def test_add_finding_rejects_paths_outside_repo(repo, capsys):
 
 
 def test_annotate_rejects_location_outside_repo(repo, capsys):
-    code, *_ = _run(repo, capsys, "annotate", "CM-CPLX-00000001", "--verdict", "noise",
-                    "--why", "w", "--location", "../x.py:3")
-    assert code == 2
+    code, _, err = _run(repo, capsys, "annotate", "CM-CPLX-00000001", "--verdict", "noise",
+                        "--why", "w", "--location", "../x.py:3")
+    assert code == 2 and "outside the repo" in err
 
 
 def test_backslash_paths_are_normalized(repo, capsys):
@@ -199,3 +199,19 @@ def test_malformed_config_exits_2(repo, capsys):
     (repo / "codemate.toml").write_text("[agent\n", encoding="utf-8")
     code, _, err = _run(repo, capsys, "findings", "--pending")
     assert code == 2 and err.strip()
+
+
+def test_absolute_path_through_another_spelling_is_accepted(repo, capsys):
+    base = ["--rule", "CM-CONV", "--line", "2", "--title", "t", "--why", "w", "--fix", "f"]
+    target = repo / "pkg" / "sub" / ".." / "a.py"
+    code, *_ = _run(repo, capsys, "add-finding", "--file", str(target), *base)
+    assert code == 0
+    alias = repo.parent / "alias"
+    try:
+        alias.symlink_to(repo, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        return
+    code = main(["add-finding", "--repo", str(repo), "--file", str(alias / "pkg" / "b.py"), *base])
+    assert code == 0
+    files = {f.location.file for f in RunStore(repo).resolve().read_agent_findings()}
+    assert files == {"pkg/a.py", "pkg/b.py"}
