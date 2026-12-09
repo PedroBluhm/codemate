@@ -1,22 +1,27 @@
-"""Agent-facing commands: findings, show, annotate, add-finding, render."""
+"""Agent-facing commands: findings, show, annotate, add-finding, render, status."""
 from __future__ import annotations
 
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
-from codemate.cli import main
+from codemate import cli
+from codemate.cli import _wait_seconds, main
 from codemate.model import (
     Evidence,
     Finding,
     Location,
+    PhaseStatus,
     RunInfo,
     Scope,
     Severity,
 )
 from codemate.scope.git import ChangeSet
 from codemate.store import RunStore
+from tests.helpers import new_run_in
 
 SRC = "".join(f"line{i}\n" for i in range(1, 41))
 
@@ -280,3 +285,150 @@ def test_add_finding_title_is_kept_on_one_line(repo, capsys):
     _, out, _ = _run(repo, capsys, "findings")
     [line] = [line for line in out.splitlines() if f.id in line]
     assert line.endswith("  God method does too much")
+
+
+def test_annotate_rejects_line_zero(repo, capsys):
+    code, _, err = _run(repo, capsys, "annotate", "CM-CPLX-00000001", "--verdict", "noise", "--why", "w",
+                        "--location", "pkg/a.py:0")
+    assert code == 2
+    assert err.strip() == "invalid --location 'pkg/a.py:0': line must be 1 or greater"
+    assert RunStore(repo).resolve().read_annotations() == {}
+
+
+# -- status -------------------------------------------------------------------
+
+
+def test_status_lines(repo, capsys):
+    run = new_run_in(repo)
+    run.write_heartbeat(time.time())
+    run.update_phase(PhaseStatus(1, "", "stryker", "running", language="typescript",
+                                 batches={"total": 4, "done": 1, "failed": 1}))
+    run.update_phase(PhaseStatus(0, "apps/api", "lizard", "ran", language="typescript"))
+    run.update_phase(PhaseStatus(4, "apps/api", "coverage", "running", language="typescript",
+                                 batches={"total": 2, "done": 0, "failed": 0}))
+    run.update_phase(PhaseStatus(5, None, "codemate", "skipped", "N+1 arrives in M6"))
+    code, out, _ = _run(repo, capsys, "status")
+    assert code == 0
+    assert out.splitlines() == [
+        f"run {run.dir.name}  running",
+        "1  . (typescript)  stryker  running  batches 1/4, 1 failed",
+        "0  apps/api (typescript)  lizard  ran",
+        "4  apps/api (typescript)  coverage  running  batches 0/2",
+        "5  -  codemate  skipped  N+1 arrives in M6",
+    ]
+
+
+def test_status_of_a_stopped_and_an_ended_run(repo, capsys):
+    run = new_run_in(repo)
+    run.write_heartbeat(time.time() - 100)
+    assert _run(repo, capsys, "status")[1].splitlines()[0] == f"run {run.dir.name}  stopped"
+    assert _run(repo, capsys, "status", "--run", "run1")[1].splitlines() == ["run run1  ended"]
+
+
+def test_status_without_a_run_exits_2(tmp_path, capsys):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=plain, check=True)
+    assert main(["status", "--repo", str(plain)]) == 2
+    assert capsys.readouterr().err.strip() == "no run found: latest"
+
+
+# -- findings --wait ------------------------------------------------------------
+
+
+def _running_run(repo):
+    run = new_run_in(repo)
+    run.write_heartbeat(time.time())
+    return run
+
+
+def test_findings_wait_returns_when_a_finding_arrives(repo, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "WAIT_POLL_S", 0.05)
+    run = _running_run(repo)
+
+    def arrive():
+        time.sleep(0.5)
+        run.append_findings([_finding("CM-CPLX-00000042", "CM-CPLX", Severity.HIGH, "pkg/a.py", 20,
+                                      Scope.CHANGED_LINES, "Complexity 15")])
+        run.write_heartbeat(time.time())
+
+    worker = threading.Thread(target=arrive)
+    worker.start()
+    try:
+        t0 = time.monotonic()
+        code, out, _ = _run(repo, capsys, "findings", "--pending", "--wait", "10")
+        elapsed = time.monotonic() - t0
+    finally:
+        worker.join()
+    lines = out.splitlines()
+    assert code == 0 and elapsed < 5
+    assert lines[0].startswith("CM-CPLX-00000042  high")
+    assert lines[-2:] == ["# 1 pending", "# run still going"]
+
+
+def test_findings_wait_returns_at_once_when_ended(repo, capsys):
+    run = _running_run(repo)
+    info = run.read_info()
+    info.state = "ended"
+    run.write_info(info)
+    t0 = time.monotonic()
+    code, out, _ = _run(repo, capsys, "findings", "--pending", "--wait", "10")
+    assert code == 0 and time.monotonic() - t0 < 1
+    assert out.splitlines() == ["# 0 pending"]
+
+
+def test_findings_wait_returns_at_once_when_stopped(repo, capsys):
+    run = _running_run(repo)
+    run.write_heartbeat(time.time() - 100)
+    t0 = time.monotonic()
+    code, out, _ = _run(repo, capsys, "findings", "--pending", "--wait", "10")
+    assert code == 0 and time.monotonic() - t0 < 1
+    assert out.splitlines() == ["# 0 pending", "# run stopped before it ended; see codemate status"]
+
+
+def test_findings_wait_gives_up_at_the_deadline(repo, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "WAIT_POLL_S", 0.05)
+    _running_run(repo)
+    t0 = time.monotonic()
+    code, out, _ = _run(repo, capsys, "findings", "--pending", "--wait", "0.3")
+    elapsed = time.monotonic() - t0
+    assert code == 0 and 0.3 <= elapsed < 5
+    assert out.splitlines() == ["# 0 pending", "# run still going"]
+
+
+def test_findings_wait_returns_at_once_when_the_budget_is_used_up(repo, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "WAIT_POLL_S", 30.0)
+    run = _running_run(repo)
+    run.append_findings([_finding("CM-CPLX-00000042", "CM-CPLX", Severity.HIGH, "pkg/a.py", 20, Scope.CHANGED_LINES)])
+    _config(repo, 1)
+    assert _run(repo, capsys, "annotate", "CM-CPLX-00000042", "--verdict", "noise", "--why", "w")[0] == 0
+    t0 = time.monotonic()
+    code, out, _ = _run(repo, capsys, "findings", "--pending", "--wait", "10")
+    assert code == 0 and time.monotonic() - t0 < 5
+    assert out.splitlines() == ["# annotation budget used up (1)", "# run still going"]
+
+
+def test_pending_without_wait_names_a_running_run(repo, capsys):
+    _running_run(repo)
+    _, out, _ = _run(repo, capsys, "findings", "--pending")
+    assert out.splitlines() == ["# 0 pending", "# run still going"]
+    _, out, _ = _run(repo, capsys, "findings")
+    assert out == ""
+
+
+def test_findings_wait_needs_pending(repo, capsys):
+    code, _, err = _run(repo, capsys, "findings", "--wait", "5")
+    assert code == 2 and err.strip() == "--wait needs --pending"
+
+
+def test_wait_seconds_is_capped():
+    assert _wait_seconds(900) == 540
+    assert _wait_seconds(-1) == 0
+    assert _wait_seconds("2.5") == 2.5
+
+
+@pytest.mark.parametrize("text", ["x", "nan"])
+def test_wait_seconds_rejects_a_non_number(repo, text):
+    with pytest.raises(SystemExit) as exc:
+        main(["findings", "--repo", str(repo), "--pending", "--wait", text])
+    assert exc.value.code == 2

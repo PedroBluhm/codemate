@@ -1,8 +1,12 @@
+import os
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from codemate.exec import CompletedCommand, SubprocessExecutor
+import pytest
+
+from codemate.exec import CompletedCommand, SubprocessExecutor, _popen_kwargs
 from tests.helpers import FakeExecutor
 
 
@@ -87,3 +91,15 @@ def test_relative_path_resolves_against_run_cwd_not_process_cwd(tmp_path):
     # exists relative to the process cwd (repo root), but not relative to ``cwd``
     r = SubprocessExecutor().run(["src/codemate/exec.py"], tmp_path)
     assert r.returncode == 127 and "not found" in r.stderr
+
+
+@pytest.mark.skipif(os.name != "nt", reason="console windows exist only on Windows")
+def test_tool_processes_get_no_window_on_windows():
+    flags = _popen_kwargs()["creationflags"]
+    assert flags & subprocess.CREATE_NO_WINDOW
+    assert flags & subprocess.CREATE_NEW_PROCESS_GROUP
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX sessions")
+def test_tool_processes_get_their_own_session_on_posix():
+    assert _popen_kwargs() == {"start_new_session": True}

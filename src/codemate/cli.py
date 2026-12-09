@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sys
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -12,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from codemate import __version__
 from codemate.bundle import UnknownFinding, all_findings, context_bundle
 from codemate.config import ConfigError, load_config
+from codemate.engine import run_state, spawn_engine
 from codemate.model import (
     AGENT_RULES,
     RULES,
@@ -19,16 +22,30 @@ from codemate.model import (
     Evidence,
     Finding,
     Location,
+    PhaseStatus,
     Severity,
     finding_id,
     sort_key,
 )
 from codemate.render import render_reports
-from codemate.review import ReviewOptions, review
+from codemate.render.report import _root_label
+from codemate.review import (
+    ReviewOptions,
+    execute_review,
+    load_prepared,
+    prepare_review,
+    review,
+)
 from codemate.scope.git import ChangeSet, ScopeError, classify, repo_toplevel
 from codemate.store import RunHandle, RunNotFound, RunStore
 
-COMMANDS = ("review", "findings", "show", "annotate", "add-finding", "render")
+COMMANDS = ("review", "status", "findings", "show", "annotate", "add-finding", "render")
+# Started by ``review --detach`` in the background process; not part of the usage text.
+_ENGINE = "_engine"
+
+# ``findings --wait`` blocks at most this long: under the ten minutes an agent's shell call may take.
+MAX_WAIT_S = 540.0
+WAIT_POLL_S = 1.0
 
 
 def _phases(text: str) -> set[int]:
@@ -48,12 +65,24 @@ def _jobs(text: str) -> int:
     return jobs
 
 
+def _wait_seconds(value: str | float) -> float:
+    """``--wait``'s seconds, clamped to [0, MAX_WAIT_S]."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        seconds = math.nan
+    if math.isnan(seconds):
+        raise argparse.ArgumentTypeError(f"invalid --wait seconds: {value!r}")
+    return min(max(seconds, 0.0), MAX_WAIT_S)
+
+
 def _add_review_args(sub: argparse.ArgumentParser) -> None:
     sub.add_argument("--repo", type=Path, default=Path.cwd())
     sub.add_argument("--base", default=None)
     sub.add_argument("--all", dest="all_files", action="store_true")
     sub.add_argument("--phases", type=_phases, default=None)
     sub.add_argument("--jobs", type=_jobs, default=None)
+    sub.add_argument("--detach", action="store_true")
 
 
 _SEVERITIES = [str(s) for s in Severity]
@@ -72,8 +101,8 @@ def _add_run_args(sub: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="codemate")
     parser.add_argument("--version", action="version", version=f"codemate {__version__}")
-    subparsers = parser.add_subparsers(dest="command", required=True)
-    for name in COMMANDS:
+    subparsers = parser.add_subparsers(dest="command", required=True, metavar="{" + ",".join(COMMANDS) + "}")
+    for name in (*COMMANDS, _ENGINE):
         sub = subparsers.add_parser(name)
         if name == "review":
             _add_review_args(sub)
@@ -82,6 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "findings":
             sub.add_argument("--pending", action="store_true")
             sub.add_argument("--min-severity", choices=_SEVERITIES, default=None)
+            sub.add_argument("--wait", type=_wait_seconds, default=None, metavar="SECONDS")
         elif name == "show":
             sub.add_argument("id")
         elif name == "annotate":
@@ -106,11 +136,25 @@ def build_parser() -> argparse.ArgumentParser:
 def _run_review(args: argparse.Namespace) -> int:
     opts = ReviewOptions(args.base, args.all_files, args.phases, args.jobs)
     try:
-        handle = review(args.repo, opts)
+        if args.detach:
+            handle = prepare_review(args.repo, opts).run
+            spawn_engine(args.repo, handle)
+        else:
+            handle = review(args.repo, opts)
     except (ScopeError, ConfigError) as e:
         print(e, file=sys.stderr)
         return 2
     print(handle.dir.resolve())
+    return 0
+
+
+def _cmd_engine(args: argparse.Namespace) -> int:
+    """The background half of ``review --detach``: run a prepared run's phases to the end."""
+    try:
+        prepared = load_prepared(args.repo, args.run)
+    except RunNotFound:
+        raise CommandError(f"no run found: {args.run}") from None
+    execute_review(prepared)
     return 0
 
 
@@ -141,30 +185,76 @@ def _max_annotations(repo: Path) -> int:
         raise CommandError(str(e)) from None
 
 
-def _cmd_findings(args: argparse.Namespace) -> int:
-    repo, handle = _open_run(args)
+def _listing(args: argparse.Namespace, repo: Path, handle: RunHandle) -> tuple[list[Finding], str | None, bool]:
+    """What ``findings`` prints now: the findings, the ``--pending`` footer, and whether the budget is used up."""
     findings = sorted(all_findings(handle), key=lambda f: (sort_key(f), f.rule, f.id))
     if args.min_severity:
         cutoff = _SEVERITY_RANK[Severity(args.min_severity)]
         findings = [f for f in findings if _SEVERITY_RANK[f.severity] <= cutoff]
-    footer = None
-    if args.pending:
-        annotations = handle.read_annotations()
-        pending = [f for f in findings if f.origin != "agent" and f.id not in annotations]
-        budget_max = _max_annotations(repo)
-        remaining = max(0, budget_max - len(annotations))
-        findings = pending[:remaining]
-        beyond = len(pending) - len(findings)
-        if remaining == 0:
-            footer = f"# annotation budget used up ({budget_max})"
-        elif beyond:
-            footer = f"# {len(findings)} pending shown, {beyond} more beyond the annotation budget"
-        else:
-            footer = f"# {len(findings)} pending"
+    if not args.pending:
+        return findings, None, False
+    annotations = handle.read_annotations()
+    pending = [f for f in findings if f.origin != "agent" and f.id not in annotations]
+    budget_max = _max_annotations(repo)
+    remaining = max(0, budget_max - len(annotations))
+    shown = pending[:remaining]
+    beyond = len(pending) - len(shown)
+    if remaining == 0:
+        footer = f"# annotation budget used up ({budget_max})"
+    elif beyond:
+        footer = f"# {len(shown)} pending shown, {beyond} more beyond the annotation budget"
+    else:
+        footer = f"# {len(shown)} pending"
+    return shown, footer, remaining == 0
+
+
+_STATE_FOOTERS = {
+    "running": "# run still going",
+    "stopped": "# run stopped before it ended; see codemate status",
+}
+
+
+def _cmd_findings(args: argparse.Namespace) -> int:
+    if args.wait is not None and not args.pending:
+        raise CommandError("--wait needs --pending")
+    repo, handle = _open_run(args)
+    deadline = time.monotonic() + (args.wait or 0.0)
+    while True:
+        # The state is read before the findings: a run already seen ended has written all of them.
+        state = run_state(handle, time.time()) if args.pending else None
+        findings, footer, used_up = _listing(args, repo, handle)
+        left = deadline - time.monotonic()
+        if args.wait is None or findings or used_up or state != "running" or left <= 0:
+            break
+        time.sleep(min(WAIT_POLL_S, left))
     for f in findings:
         print(f"{f.id}  {f.severity}  {f.scope}  {f.location.file}:{f.location.start_line}  {f.title}")
     if footer:
         print(footer)
+    if state in _STATE_FOOTERS:
+        print(_STATE_FOOTERS[state])
+    return 0
+
+
+def _status_line(p: PhaseStatus) -> str:
+    root = "-" if p.root is None else _root_label({"path": p.root, "language": p.language})
+    line = f"{p.phase}  {root}  {p.tool}  {p.status}"
+    if p.batches is not None:
+        line += f"  batches {p.batches.get('done', 0)}/{p.batches.get('total', 0)}"
+        if p.batches.get("failed", 0) > 0:
+            line += f", {p.batches['failed']} failed"
+    if p.reason:
+        line += "  " + " ".join(p.reason.split())  # one line per status
+    return line
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    _, handle = _open_run(args)
+    state = run_state(handle, time.time())  # before the phases, so they are never older than the state
+    info = handle.read_info()
+    print(f"run {info.id}  {state}")
+    for p in info.phases:
+        print(_status_line(p))
     return 0
 
 
@@ -189,6 +279,8 @@ def _parse_location(repo: Path, text: str) -> Location:
         n = int(line)
     except ValueError:
         raise CommandError(f"invalid --location {text!r}: line must be an integer") from None
+    if n < 1:
+        raise CommandError(f"invalid --location {text!r}: line must be 1 or greater")
     return Location(_repo_relative(repo, file), n, n)
 
 
@@ -261,6 +353,8 @@ def _cmd_render(args: argparse.Namespace) -> int:
 
 
 _HANDLERS = {
+    "status": _cmd_status,
+    _ENGINE: _cmd_engine,
     "findings": _cmd_findings,
     "show": _cmd_show,
     "annotate": _cmd_annotate,

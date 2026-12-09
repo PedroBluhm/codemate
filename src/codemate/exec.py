@@ -57,9 +57,6 @@ class SubprocessExecutor:
             return CompletedCommand(127, "", f"executable not found: {argv[0]}", 0.0)
         argv[0] = exe
         full_env = {**os.environ, **env} if env else None
-        popen_kw: dict = {"start_new_session": True}
-        if os.name == "nt":
-            popen_kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         try:
             proc = subprocess.Popen(
                 argv,
@@ -68,7 +65,7 @@ class SubprocessExecutor:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                **popen_kw,
+                **_popen_kwargs(),
             )
         except OSError as e:
             return CompletedCommand(127, "", f"cannot run {argv[0]}: {e}", time.monotonic() - start)
@@ -85,6 +82,17 @@ class SubprocessExecutor:
 
 
 _DRAIN_S = 2.0
+
+
+def _popen_kwargs() -> dict:
+    """A tool gets its own process group, so a timeout kills its whole tree.
+
+    On Windows it also gets no console window: the detached engine has no console, so each ``node``
+    or ``npx`` it starts would otherwise open one.
+    """
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+    return {"start_new_session": True}
 
 
 def _resolve(name: str, cwd: Path) -> str | None:

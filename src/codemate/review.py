@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ from codemate.adapters import ADAPTERS
 from codemate.config import Config, load_config
 from codemate.coverage.findings import coverage_findings
 from codemate.coverage.runner import run_coverage
+from codemate.engine import Heartbeat
 from codemate.exec import CommandExecutor, SubprocessExecutor
 from codemate.model import PhaseStatus, RunInfo
 from codemate.mutation.pipeline import run_mutation
@@ -25,7 +27,7 @@ from codemate.phases.lizard_metrics import (
     run_lizard,
 )
 from codemate.render.report import render_reports
-from codemate.scope.git import collect_changes
+from codemate.scope.git import ChangeSet, collect_changes
 from codemate.scope.roots import RootFiles, RootsResult, find_roots
 from codemate.store import RunHandle, RunStore
 
@@ -207,16 +209,42 @@ def _end(run: RunHandle, reasons: dict[_Key, str]) -> None:
     run.write_info(info)
 
 
-def review(
-    repo: Path, opts: ReviewOptions, executor: CommandExecutor | None = None
-) -> RunHandle:
-    """Review the work tree whose top level is ``repo``; the run always ends, whatever fails."""
+@dataclass
+class PreparedRun:
+    """A run whose scope is settled and whose statuses are registered, ready for its phases to run."""
+
+    repo: Path
+    opts: ReviewOptions
+    config: Config
+    changes: ChangeSet
+    found: RootsResult
+    run: RunHandle
+    jobs: int
+
+
+def _load_config(repo: Path, opts: ReviewOptions) -> Config:
+    return load_config(repo, {"base": opts.base, "jobs": opts.jobs, "phases": opts.phases}, os.environ)
+
+
+def _tasks(ctx: PhaseContext, found: RootsResult) -> list[_Task]:
+    return [task for rf in found.roots for task in _root_tasks(ctx, rf)]
+
+
+def _options_json(opts: ReviewOptions) -> dict:
+    phases = sorted(opts.phases) if opts.phases is not None else None
+    return {"base": opts.base, "all_files": opts.all_files, "phases": phases, "jobs": opts.jobs}
+
+
+def prepare_review(repo: Path, opts: ReviewOptions) -> PreparedRun:
+    """Scope the review, create its run and register every status; the phases do not run yet.
+
+    The run stores what ``load_prepared`` needs to rebuild this in another process, and a first
+    heartbeat, so the run reads as running before the engine has started. A failure here ends the run.
+    """
     repo = Path(repo)
-    cli = {"base": opts.base, "jobs": opts.jobs, "phases": opts.phases}
-    config = load_config(repo, cli, os.environ)
+    config = _load_config(repo, opts)
     changes = collect_changes(repo, config.base, opts.all_files)
     found = find_roots(repo, changes.files, config.ignore)
-    enabled = config.phases_enabled
     jobs = _resolve_jobs(opts, config)
 
     store = RunStore(repo)
@@ -235,14 +263,57 @@ def review(
         phases=[],
     )
     run = store.create_run(info)
-    crashed: dict[_Key, str] = {}
     try:
         run.write_json("changes.json", changes.to_dict())
-        ctx = PhaseContext(repo, run, config, changes, executor or SubprocessExecutor(), jobs)
-        tasks = [task for rf in found.roots for task in _root_tasks(ctx, rf)]
-        _register(run, info, tasks, found, enabled)
-        crashed = _run_tasks(_Recorder(run, enabled), tasks, jobs)
+        run.write_json("options.json", _options_json(opts))
+        # The statuses are named by the tasks' keys; this context only builds them and never runs one.
+        ctx = PhaseContext(repo, run, config, changes, SubprocessExecutor(), jobs)
+        _register(run, info, _tasks(ctx, found), found, config.phases_enabled)
+        run.write_heartbeat(time.time())
+    except BaseException:
+        _end(run, {})
+        raise
+    return PreparedRun(repo, opts, config, changes, found, run, jobs)
+
+
+def execute_review(prepared: PreparedRun, executor: CommandExecutor | None = None) -> RunHandle:
+    """Run the prepared run's phases under a heartbeat, end the run whatever fails, and render it."""
+    run = prepared.run
+    crashed: dict[_Key, str] = {}
+    try:
+        with Heartbeat(run):
+            ctx = PhaseContext(
+                prepared.repo, run, prepared.config, prepared.changes,
+                executor or SubprocessExecutor(), prepared.jobs,
+            )  # fmt: skip
+            enabled = prepared.config.phases_enabled
+            crashed = _run_tasks(_Recorder(run, enabled), _tasks(ctx, prepared.found), prepared.jobs)
     finally:
         _end(run, crashed)
     render_reports(run)
     return run
+
+
+def load_prepared(repo: Path, run_id: str) -> PreparedRun:
+    """Rebuild a prepared run from its ``options.json`` and ``changes.json``; raises ``RunNotFound``."""
+    repo = Path(repo)
+    run = RunStore(repo).resolve(run_id)
+    stored = run.read_json("options.json")
+    phases = stored["phases"]
+    opts = ReviewOptions(
+        base=stored["base"],
+        all_files=stored["all_files"],
+        phases=set(phases) if phases is not None else None,
+        jobs=stored["jobs"],
+    )
+    config = _load_config(repo, opts)
+    changes = ChangeSet.from_dict(run.read_json("changes.json"))
+    found = find_roots(repo, changes.files, config.ignore)
+    return PreparedRun(repo, opts, config, changes, found, run, _resolve_jobs(opts, config))
+
+
+def review(
+    repo: Path, opts: ReviewOptions, executor: CommandExecutor | None = None
+) -> RunHandle:
+    """Review the work tree whose top level is ``repo``; the run always ends, whatever fails."""
+    return execute_review(prepare_review(repo, opts), executor)
