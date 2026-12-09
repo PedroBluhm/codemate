@@ -250,3 +250,33 @@ def test_commands_outside_a_git_repo_exit_2(tmp_path, capsys):
     for argv, message in cases:
         assert main(argv) == 2
         assert message in capsys.readouterr().err
+
+
+_SMELL = ["add-finding", "--rule", "CM-SMELL-AI", "--file", "pkg/a.py", "--why", "w", "--fix", "f"]
+
+
+def test_repeated_add_finding_yields_one_finding_and_one_report_entry(repo, capsys):
+    ids = [_run(repo, capsys, *_SMELL, "--line", "3", "--title", "God method")[1].strip() for _ in range(2)]
+    assert ids[0] == ids[1]
+    handle = RunStore(repo).resolve()
+    assert [f.id for f in handle.read_agent_findings()] == [ids[0]]
+    _, out, _ = _run(repo, capsys, "findings")
+    assert out.count(ids[0]) == 1
+    _run(repo, capsys, "render")
+    assert (handle.dir / "report.md").read_text(encoding="utf-8").count(f"### {ids[0]} ") == 1
+
+
+@pytest.mark.parametrize("lines", [["--line", "0"], ["--line", "-3"], ["--line", "2", "--end-line", "0"]])
+def test_add_finding_rejects_lines_below_one(repo, capsys, lines):
+    code, _, err = _run(repo, capsys, *_SMELL, *lines, "--title", "t")
+    assert code == 2 and "--line" in err
+    assert RunStore(repo).resolve().read_agent_findings() == []
+
+
+def test_add_finding_title_is_kept_on_one_line(repo, capsys):
+    code, out, _ = _run(repo, capsys, *_SMELL, "--line", "3", "--title", "God\n  method\tdoes\r\ntoo much ")
+    [f] = RunStore(repo).resolve().read_agent_findings()
+    assert code == 0 and f.title == "God method does too much" and f.id == out.strip()
+    _, out, _ = _run(repo, capsys, "findings")
+    [line] = [line for line in out.splitlines() if f.id in line]
+    assert line.endswith("  God method does too much")

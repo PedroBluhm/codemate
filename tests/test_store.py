@@ -175,3 +175,13 @@ def test_update_phase_keeps_roots_of_different_languages_apart(tmp_path):
     h.update_phase(PhaseStatus(0, "", "lizard", "ran", language="python"))
     phases = h.read_info().phases
     assert [(p.language, p.status) for p in phases] == [("python", "ran"), ("typescript", "running")]
+
+
+def test_later_agent_finding_with_the_same_id_replaces_the_earlier_one(tmp_path):
+    h = RunStore(tmp_path).create_run(make_info())
+    first = make_finding(line=1, id="CM-CONV-1", origin="agent")
+    other = make_finding(line=2, id="CM-CONV-2", origin="agent")
+    retry = make_finding(line=9, id="CM-CONV-1", origin="agent")
+    for f in (first, other, retry):
+        h.append_agent_finding(f)
+    assert h.read_agent_findings() == [retry, other]

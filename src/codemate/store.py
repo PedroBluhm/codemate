@@ -75,11 +75,13 @@ class RunHandle:
         return out
 
     def read_agent_findings(self) -> list[Finding]:
-        return [
-            Finding.from_dict(d)
-            for d in self._read_lines("annotations.jsonl")
-            if d.get("kind") == "finding"
-        ]
+        """One finding per id, in order of first appearance; a later record replaces an earlier one."""
+        latest: dict[str, Finding] = {}
+        for d in self._read_lines("annotations.jsonl"):
+            if d.get("kind") == "finding":
+                f = Finding.from_dict(d)
+                latest[f.id] = f
+        return list(latest.values())
 
     # -- misc files -------------------------------------------------------
     def write_json(self, name: str, obj: Any) -> None:

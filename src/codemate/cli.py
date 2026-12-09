@@ -209,14 +209,17 @@ def _cmd_add_finding(args: argparse.Namespace) -> int:
     file = _repo_relative(repo, args.file)
     if not (repo / file).is_file():
         raise CommandError(f"file not found in repo: {file}")
+    if args.line < 1 or (args.end_line is not None and args.end_line < 1):
+        raise CommandError("--line and --end-line must be 1 or greater")
     end = args.end_line if args.end_line is not None else args.line
     if end < args.line:
         raise CommandError("--end-line must not be before --line")
+    title = " ".join(args.title.split())  # `findings` prints one line per finding
     spec = RULES[args.rule]
     severity = Severity(args.severity) if args.severity else spec.default_severity
     location = Location(file, args.line, end)
     changes = ChangeSet.from_dict(handle.read_json("changes.json"))
-    fid = finding_id(args.rule, file, args.line, args.title)
+    fid = finding_id(args.rule, file, args.line, title)
     handle.append_agent_finding(
         Finding(
             id=fid,
@@ -226,7 +229,7 @@ def _cmd_add_finding(args: argparse.Namespace) -> int:
             language=None,
             location=location,
             scope=classify(location, changes),
-            title=args.title,
+            title=title,
             message=args.why,
             evidence=Evidence("agent", None, {}),
             origin="agent",

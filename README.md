@@ -82,7 +82,7 @@ codemate add-finding --rule CM-SMELL-AI|CM-CONV|CM-N1-SUSPECT --file FILE --line
                      [--severity high|medium|low] [--run ID]
 ```
 
-Adds a finding the agent found by reading code, already annotated as relevant. Prints the new finding id. It is not idempotent: repeating a call adds a duplicate to the report. The file must exist in the repo.
+Adds a finding the agent found by reading code, already annotated as relevant, and prints its id. The id is derived from the rule, file, line and title, so repeating an identical call replaces the earlier finding rather than adding a second one. The file must exist in the repo, `--line` and `--end-line` must be 1 or greater, and whitespace and line breaks in `--title` collapse to single spaces.
 
 ### `codemate render`
 
