@@ -28,6 +28,15 @@ def has_eslint_config(root_dir: Path) -> bool:
     return isinstance(data, dict) and "eslintConfig" in data
 
 
+def _is_ignored_notice(message: dict) -> bool:
+    """ESLint's "File ignored ..." warnings for explicitly passed files: not a lint issue."""
+    return (
+        message.get("ruleId") is None
+        and message.get("severity") == 1
+        and str(message.get("message", "")).startswith("File ignored")
+    )
+
+
 def parse_eslint(items: list[dict], repo: Path, cwd: Path | None = None) -> list[LintIssue]:
     """Issues from ``eslint --format json``; relative paths resolve against ``cwd`` (default ``repo``)."""
     base = repo if cwd is None else cwd
@@ -37,6 +46,8 @@ def parse_eslint(items: list[dict], repo: Path, cwd: Path | None = None) -> list
         if file is None:
             continue
         for m in item.get("messages", []):
+            if _is_ignored_notice(m):
+                continue
             line = int(m.get("line") or 1)
             end = int(m.get("endLine") or line)
             severity = Severity.MEDIUM if m.get("severity") == 2 else Severity.LOW

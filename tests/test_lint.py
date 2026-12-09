@@ -83,6 +83,21 @@ def test_parse_eslint_warning_is_low_and_missing_rule_or_endline_are_tolerated(t
     assert (issue.location.start_line, issue.location.end_line) == (4, 4)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "File ignored because of a matching ignore pattern. Use \"--no-ignore\" to disable file ignore settings.",
+        "File ignored because no matching configuration was supplied.",
+    ],
+)
+def test_parse_eslint_drops_file_ignored_notices(tmp_path, text):
+    real = {"ruleId": "r", "severity": 1, "message": "real", "line": 2, "column": 1}
+    items = [{"filePath": str(tmp_path / "dist" / "a.js"), "messages": [
+        {"ruleId": None, "severity": 1, "message": text}, real]}]
+    (issue,) = parse_eslint(items, tmp_path)
+    assert issue.rule == "r"
+
+
 def test_parse_eslint_resolves_relative_paths_against_cwd_and_drops_outside_repo(tmp_path):
     message = {"ruleId": "r", "severity": 2, "message": "m", "line": 1, "column": 1}
     items = [
