@@ -1,0 +1,36 @@
+[
+  {
+    "filePath": "src/billing.ts",
+    "messages": [
+      {
+        "ruleId": "@typescript-eslint/no-unused-vars",
+        "severity": 2,
+        "message": "'unusedCount' is assigned a value but never used.",
+        "line": 56,
+        "column": 9,
+        "messageId": "unusedVar",
+        "endLine": 56,
+        "endColumn": 20
+      }
+    ],
+    "suppressedMessages": [],
+    "errorCount": 1,
+    "fatalErrorCount": 0,
+    "warningCount": 0,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 0,
+    "source": "import { type Row } from \"./report\";\n\nexport function classify(\n  total: number,\n  kind: string,\n  region = \"US\",\n  channel = \"web\",\n  tier = \"basic\",\n  coupon: string | null = null,\n): string {\n  if (total <= 0) {\n    return \"none\";\n  }\n  if (kind === \"wholesale\" && total > 1000) {\n    return \"bulk\";\n  }\n  if (kind === \"wholesale\") {\n    return \"trade\";\n  }\n  if (region === \"EU\" && channel === \"web\") {\n    return \"eu-web\";\n  }\n  if (region === \"EU\") {\n    return \"eu\";\n  }\n  if (tier === \"gold\" || tier === \"platinum\") {\n    return \"vip\";\n  }\n  if (coupon !== null && total > 50) {\n    return \"coupon\";\n  }\n  if (channel === \"phone\") {\n    return \"phone\";\n  }\n  if (total > 500) {\n    return \"large\";\n  }\n  return \"retail\";\n}\n\nexport function applyDiscount(total: number, percent: number): number {\n  if (percent < 0 || percent > 100) {\n    throw new Error(\"percent must be between 0 and 100\");\n  }\n  return Math.round(((total * (100 - percent)) / 100) * 100) / 100;\n}\n\nexport function refund(amount: number): number {\n  if (amount <= 0) {\n    throw new Error(\"refund must be positive\");\n  }\n  return Math.round(-amount * 100) / 100;\n}\n\nexport function summarize(rows: Row[]): string {\n  const unusedCount = rows.length;\n  const lines: string[] = [];\n  let total = 0;\n  let count = 0;\n  for (const row of rows) {\n    const name = row.name;\n    const amount = row.amount;\n    let label = name.trim().toUpperCase();\n    if (amount < 0) {\n      label = label + \" (credit)\";\n    }\n    lines.push(label.padEnd(24) + String(amount).padStart(10));\n    total = total + amount;\n    count = count + 1;\n  }\n  lines.push(\"-\".repeat(34));\n  lines.push(\"Total\".padEnd(24) + String(total).padStart(10));\n  lines.push(\"Rows\".padEnd(24) + String(count).padStart(10));\n  return lines.join(\"\\n\");\n}\n",
+    "usedDeprecatedRules": []
+  },
+  {
+    "filePath": "src/report.ts",
+    "messages": [],
+    "suppressedMessages": [],
+    "errorCount": 0,
+    "fatalErrorCount": 0,
+    "warningCount": 0,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 0,
+    "usedDeprecatedRules": []
+  }
+]

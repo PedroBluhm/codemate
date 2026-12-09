@@ -5,6 +5,7 @@ import os
 from pathlib import Path, PurePosixPath
 
 from codemate.adapters import command_prefix, find_files, matches_any
+from codemate.adapters.ruff import RuffLinter
 from codemate.config import TestOverride
 from codemate.scope.roots import ProjectRoot
 
@@ -29,6 +30,7 @@ def python_for(repo: Path, root: ProjectRoot, ov: TestOverride | None) -> str:
 
 class PythonAdapter:
     language = "python"
+    linter = RuffLinter(python_for)
 
     def is_test_file(self, path: str) -> bool:
         name = PurePosixPath(path).name

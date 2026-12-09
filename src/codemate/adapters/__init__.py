@@ -9,6 +9,7 @@ from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
+from codemate.adapters.lint import Linter
 from codemate.config import TestOverride
 from codemate.scope.roots import ProjectRoot
 
@@ -17,6 +18,7 @@ SKIP_DIRS = frozenset({"node_modules", ".venv", ".codemate", ".git"})
 
 class LanguageAdapter(Protocol):
     language: str
+    linter: Linter
 
     def is_test_file(self, path: str) -> bool: ...
 
