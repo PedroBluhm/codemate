@@ -1,7 +1,7 @@
 """Background runs: the heartbeat, the run state, prepare/load, and the detached engine."""
 from __future__ import annotations
 
-import json
+import os
 import subprocess
 import sys
 import time
@@ -11,9 +11,13 @@ import pytest
 
 from codemate import engine
 from codemate.cli import build_parser, main
-from codemate.engine import Heartbeat, run_state
+from codemate.engine import Heartbeat, run_state, spawn_engine
 from codemate.review import ReviewOptions, load_prepared, prepare_review
+from codemate.store import RunHandle, RunStore
 from tests.helpers import make_fixture_repo, new_run_in
+
+# A reviewed repo's top-level modules that would shadow the stdlib if the engine had the repo on sys.path.
+_SHADOWS = {name: f"raise SystemExit('the engine imported the repo {name}')\n" for name in ("token.py", "queue.py")}
 
 
 def _end(run):
@@ -106,12 +110,124 @@ def test_engine_command_is_hidden_from_usage():
 @pytest.mark.slow
 def test_a_detached_review_finishes_after_the_command_returns(tmp_path):
     repo = make_fixture_repo("py-pytest", tmp_path)
+    for name, text in _SHADOWS.items():
+        (repo / name).write_text(text, encoding="utf-8")
     done = subprocess.run([sys.executable, "-m", "codemate", "review", "--detach", "--phases", "0", "--repo", str(repo)],
                           check=False, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     run_dir = Path(done.stdout.strip().splitlines()[-1])
+    run = RunHandle(run_dir)  # its reads retry while Windows refuses run.json during the engine's replace
     deadline = time.monotonic() + 120
-    while json.loads((run_dir / "run.json").read_text(encoding="utf-8"))["state"] != "ended":
+    while run.read_info().state != "ended":
         assert time.monotonic() < deadline, (run_dir / "engine.log").read_text(encoding="utf-8")
         time.sleep(0.5)
     assert (run_dir / "report.md").is_file()
+    assert (run_dir / "engine.log").read_text(encoding="utf-8") == ""  # the repo's token.py was never imported
+
+
+# -- starting the engine ---------------------------------------------------------
+
+
+class _Started:
+    """Stands in for the engine's Popen: records the call, starts nothing."""
+
+    def __init__(self, calls, refuse_breakaway=False):
+        self.calls = calls
+        self.refuse_breakaway = refuse_breakaway
+
+    def __call__(self, argv, **kw):
+        self.calls.append((argv, kw))
+        breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0)
+        if self.refuse_breakaway and kw.get("creationflags", 0) & breakaway:
+            raise PermissionError(5, "Access is denied")
+        return object()
+
+
+def test_spawn_engine_argv_and_process_options(tmp_path, monkeypatch):
+    run = new_run_in(tmp_path)
+    calls = []
+    monkeypatch.setattr(subprocess, "Popen", _Started(calls))
+    spawn_engine(tmp_path, run)
+    [(argv, kw)] = calls
+    assert argv == [sys.executable, "-P", "-m", "codemate", "_engine", "--repo", str(tmp_path), "--run", run.dir.name]
+    assert kw["cwd"] == tmp_path and kw["stdin"] == subprocess.DEVNULL and kw["close_fds"] is True
+    assert kw["stdout"] is kw["stderr"] and Path(kw["stdout"].name) == run.dir / "engine.log"
+    assert kw["stdout"].closed  # the parent's handle is closed once the engine has it
+    if os.name == "nt":
+        want = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB
+        assert kw["creationflags"] == want
+    else:
+        assert kw["start_new_session"] is True
+
+
+@pytest.mark.skipif(os.name != "nt", reason="jobs exist only on Windows")
+def test_spawn_engine_retries_without_breakaway_when_the_job_forbids_it(tmp_path, monkeypatch):
+    run = new_run_in(tmp_path)
+    calls = []
+    monkeypatch.setattr(subprocess, "Popen", _Started(calls, refuse_breakaway=True))
+    spawn_engine(tmp_path, run)
+    assert [kw["creationflags"] for _, kw in calls] == [
+        subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB,
+        subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW,
+    ]
+
+
+def _assert_abandoned(run, reason):
+    info = run.read_info()
+    assert info.state == "ended"
+    assert not [p for p in info.phases if p.status in ("pending", "running")]
+    failed = [p for p in info.phases if p.status == "failed"]
+    assert failed and all(p.reason == reason for p in failed)
+    assert (run.dir / "report.md").is_file()
+
+
+def test_a_detached_review_whose_engine_cannot_start_ends_at_once(tmp_path, monkeypatch, capsys):
+    repo = make_fixture_repo("py-pytest", tmp_path)
+    real = subprocess.Popen
+    tries = []
+
+    def popen(args, *a, **kw):  # git and the other subprocess.run calls still really run
+        if "_engine" in args:
+            tries.append(kw)
+            raise OSError("no engine\nfor you")
+        return real(args, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    assert main(["review", "--detach", "--phases", "0,3", "--repo", str(repo)]) == 1
+    out, err = capsys.readouterr()
+    reason = "the engine did not start: OSError: no engine for you"
+    assert err.splitlines() == [reason] and out == ""
+    assert len(tries) == (2 if os.name == "nt" else 1)  # with, then without, breakaway on Windows
+    run = RunStore(repo).resolve()
+    _assert_abandoned(run, reason)
+    assert run_state(run, time.time()) == "ended"
+
+
+def test_an_engine_that_cannot_load_its_run_ends_it(tmp_path, monkeypatch, capsys):
+    repo = make_fixture_repo("py-pytest", tmp_path)
+    run = prepare_review(repo, ReviewOptions(phases={0, 3})).run
+
+    def broken(repo, run_id):
+        raise ValueError("options.json\nis damaged")
+
+    monkeypatch.setattr("codemate.cli.load_prepared", broken)
+    assert main(["_engine", "--repo", str(repo), "--run", run.dir.name]) == 1
+    reason = "the engine could not load the run: ValueError: options.json is damaged"
+    assert capsys.readouterr().err.splitlines() == [reason]
+    _assert_abandoned(run, reason)
+
+
+def test_an_engine_that_cannot_even_read_its_run_exits_1(tmp_path, monkeypatch, capsys):
+    repo = make_fixture_repo("py-pytest", tmp_path)
+    run = prepare_review(repo, ReviewOptions(phases={0})).run
+
+    def broken(repo, run_id):
+        raise ValueError("damaged")
+
+    monkeypatch.setattr("codemate.cli.load_prepared", broken)
+    (run.dir / "run.json").write_text("{not json", encoding="utf-8")
+    assert main(["_engine", "--repo", str(repo), "--run", run.dir.name]) == 1
+    err = capsys.readouterr().err.splitlines()
+    assert err[0] == "the engine could not load the run: ValueError: damaged"
+    assert err[1].startswith("could not end the run and render its report: JSONDecodeError")
+    assert (run.dir / "run.json").read_text(encoding="utf-8") == "{not json"

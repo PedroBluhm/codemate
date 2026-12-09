@@ -67,7 +67,8 @@ def run_state(run: RunHandle, now: float) -> RunState:
 
 def spawn_engine(repo: Path, run: RunHandle) -> None:
     """Start ``codemate _engine`` for ``run`` in the background; its output goes to ``<run>/engine.log``."""
-    argv = [sys.executable, "-m", "codemate", "_engine", "--repo", str(repo), "--run", run.dir.name]
+    # -P: the cwd is the reviewed repo, and a top-level ``token.py`` there must not shadow the stdlib.
+    argv = [sys.executable, "-P", "-m", "codemate", "_engine", "--repo", str(repo), "--run", run.dir.name]
     with open(run.dir / "engine.log", "ab") as log:
         kw: dict = {"cwd": repo, "stdin": subprocess.DEVNULL, "stdout": log, "stderr": log, "close_fds": True}
         if os.name != "nt":

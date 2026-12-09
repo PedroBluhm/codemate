@@ -31,6 +31,7 @@ from codemate.render import render_reports
 from codemate.render.report import _root_label
 from codemate.review import (
     ReviewOptions,
+    abandon_run,
     execute_review,
     load_prepared,
     prepare_review,
@@ -133,17 +134,32 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _abandon(repo: Path, run_id: str, what: str, error: Exception) -> int:
+    """The engine never ran the run: say why on stderr, end the run with that reason, exit 1.
+
+    When the run cannot even be read, it is left as it is: its stale heartbeat reads ``stopped``.
+    """
+    reason = " ".join(f"{what}: {type(error).__name__}: {error}".split())
+    print(reason, file=sys.stderr)
+    try:
+        abandon_run(RunStore(repo).resolve(run_id), reason)
+    except Exception as e:  # noqa: BLE001 - the reason is already reported; exit 1 either way
+        print(f"could not end the run and render its report: {type(e).__name__}: {e}", file=sys.stderr)
+    return 1
+
+
 def _run_review(args: argparse.Namespace) -> int:
     opts = ReviewOptions(args.base, args.all_files, args.phases, args.jobs)
     try:
-        if args.detach:
-            handle = prepare_review(args.repo, opts).run
-            spawn_engine(args.repo, handle)
-        else:
-            handle = review(args.repo, opts)
+        handle = prepare_review(args.repo, opts).run if args.detach else review(args.repo, opts)
     except (ScopeError, ConfigError) as e:
         print(e, file=sys.stderr)
         return 2
+    if args.detach:
+        try:
+            spawn_engine(args.repo, handle)
+        except Exception as e:  # noqa: BLE001 - whatever stops the start, the run must end now
+            return _abandon(args.repo, handle.dir.name, "the engine did not start", e)
     print(handle.dir.resolve())
     return 0
 
@@ -154,6 +170,8 @@ def _cmd_engine(args: argparse.Namespace) -> int:
         prepared = load_prepared(args.repo, args.run)
     except RunNotFound:
         raise CommandError(f"no run found: {args.run}") from None
+    except Exception as e:  # noqa: BLE001 - whatever stops the load, the run must end now
+        return _abandon(args.repo, args.run, "the engine could not load the run", e)
     execute_review(prepared)
     return 0
 

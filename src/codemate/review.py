@@ -197,16 +197,22 @@ def _settle_agent_phase(phases: list[PhaseStatus]) -> None:
                 p.status, p.reason = "skipped", "phase 1 did not run"
 
 
-def _end(run: RunHandle, reasons: dict[_Key, str]) -> None:
+def _end(run: RunHandle, reasons: dict[_Key, str], default: str = "phase did not finish") -> None:
     """Mark the run ended; a status still pending or running never finished, so it failed."""
     info = run.read_info()
     _settle_agent_phase(info.phases)
     for p in info.phases:
         if p.status in ("pending", "running"):
             p.status = "failed"
-            p.reason = reasons.get(_key(p), "phase did not finish")
+            p.reason = reasons.get(_key(p), default)
     info.state = "ended"
     run.write_info(info)
+
+
+def abandon_run(run: RunHandle, reason: str) -> None:
+    """End a prepared run whose engine never ran it: each unfinished status fails with ``reason``."""
+    _end(run, {}, reason)
+    render_reports(run)
 
 
 @dataclass
