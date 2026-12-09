@@ -256,7 +256,15 @@ _HANDLERS = {
 }
 
 
+def _utf8_streams() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    _utf8_streams()
     args = build_parser().parse_args(argv)
     if args.command == "review":
         return _run_review(args)

@@ -105,8 +105,8 @@ jobs = 4                       # parallel workers; env CODEMATE_JOBS
 enabled = [0, 3, 4]            # default: [0, 1, 2, 3, 4, 5]
 
 [thresholds]                   # env CODEMATE_THRESHOLDS_<KEY>
-ccn_medium = 10                # complexity at or above this is medium
-ccn_high = 20                  # complexity at or above this is high
+ccn_medium = 10                # complexity above this is medium
+ccn_high = 20                  # complexity above this is high
 nloc = 50                      # CM-LONG: function length
 params = 5                     # CM-PARAMS: parameter count
 duplication_min_tokens = 50    # CM-DUP: minimum duplicated tokens

@@ -215,3 +215,18 @@ def test_absolute_path_through_another_spelling_is_accepted(repo, capsys):
     assert code == 0
     files = {f.location.file for f in RunStore(repo).resolve().read_agent_findings()}
     assert files == {"pkg/a.py", "pkg/b.py"}
+
+
+def test_non_ascii_title_survives_a_non_utf8_stdout(repo, monkeypatch):
+    import io
+    import sys
+
+    RunStore(repo).resolve("latest").append_findings(
+        [_finding("CM-LONG-00000009", "CM-LONG", Severity.LOW, "pkg/b.py", 7, Scope.UNCHANGED,
+                  title="lines 11–11")]
+    )
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="ascii", write_through=True)
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert main(["findings", "--repo", str(repo)]) == 0
+    assert "lines 11–11".encode() in raw.getvalue()
