@@ -19,6 +19,7 @@ from codemate.render import build_view, evidence_line, render_reports
 from codemate.store import RunStore
 
 GOLDEN = Path(__file__).parent / "golden" / "report.md"
+PARTIAL = "1 of 2 test files failed; coverage is partial"
 
 
 def _finding(id, phase, rule, sev, file, line, scope, title, tool, details, origin="tool"):
@@ -58,10 +59,11 @@ def run_dir(tmp_path):
         "2026-12-08T10-00-00Z", "ended", "changed", "main", "a" * 40, "b" * 40, False,
         [{"path": "", "language": "python"}],
         [
-            PhaseStatus(0, "", "lizard", "ran"),
-            PhaseStatus(1, "", "mutmut", "skipped", "mutation testing not configured"),
-            PhaseStatus(3, "", "jscpd", "ran"),
-            PhaseStatus(4, "", "ruff", "ran"),
+            PhaseStatus(0, "", "lizard", "ran", language="python"),
+            PhaseStatus(1, None, "mutmut", "skipped", "mutation testing not configured"),
+            PhaseStatus(3, "", "jscpd", "ran", language="python"),
+            PhaseStatus(4, "", "coverage", "ran", PARTIAL, language="python"),
+            PhaseStatus(4, "", "ruff", "ran", language="python"),
         ],
     )
     handle = RunStore(tmp_path / "repo").create_run(info)
@@ -144,6 +146,19 @@ def test_skipped_phase_listed_with_reason(run_dir):
     md, html = render_reports(run_dir)
     assert "mutation testing not configured" in md.read_text(encoding="utf-8")
     assert "mutation testing not configured" in html.read_text(encoding="utf-8")
+
+
+def test_reason_on_a_ran_phase_is_in_the_phases_table(run_dir):
+    md, html = render_reports(run_dir)
+    assert f"| . (python) | coverage | ran | {PARTIAL} |" in md.read_text(encoding="utf-8")
+    assert f"<td>coverage</td><td>ran</td><td>{PARTIAL}</td>" in html.read_text(encoding="utf-8")
+
+
+def test_pipe_in_a_reason_does_not_break_the_markdown_table(tmp_path):
+    info = RunInfo("r", "ended", "changed", "main", "a", "b", False, [],
+                   [PhaseStatus(0, "", "lizard", "ran", "lizard failed on: a|b.py")])
+    md, _ = render_reports(RunStore(tmp_path / "repo").create_run(info))
+    assert r"| lizard | ran | lizard failed on: a\|b.py |" in md.read_text(encoding="utf-8")
 
 
 def test_phase_without_findings_notes_ran_or_not_run(run_dir):

@@ -8,12 +8,13 @@
 
 ## Phases
 
-| Phase | Root | Tool | Status |
-|---|---|---|---|
-| 0 — Cyclomatic complexity | . | lizard | ran |
-| 1 — Mutation testing | . | mutmut | skipped |
-| 3 — Bad smells | . | jscpd | ran |
-| 4 — Coverage and good practices | . | ruff | ran |
+| Phase | Root | Tool | Status | Reason |
+|---|---|---|---|---|
+| 0 — Cyclomatic complexity | . (python) | lizard | ran |  |
+| 1 — Mutation testing | . | mutmut | skipped | mutation testing not configured |
+| 3 — Bad smells | . (python) | jscpd | ran |  |
+| 4 — Coverage and good practices | . (python) | coverage | ran | 1 of 2 test files failed; coverage is partial |
+| 4 — Coverage and good practices | . (python) | ruff | ran |  |
 
 ## Summary
 

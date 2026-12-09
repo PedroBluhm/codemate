@@ -17,10 +17,10 @@
 
 ## Phases
 
-| Phase | Root | Tool | Status |
-|---|---|---|---|
+| Phase | Root | Tool | Status | Reason |
+|---|---|---|---|---|
 {% for p in v.phases %}
-| {{ p.phase }} — {{ p.title }} | {{ p.root }} | {{ p.tool }} | {{ p.status }} |
+| {{ p.phase }} — {{ p.title }} | {{ p.root }} | {{ p.tool }} | {{ p.status }} | {{ p.reason | replace("|", "\\|") }} |
 {% endfor %}
 
 ## Summary

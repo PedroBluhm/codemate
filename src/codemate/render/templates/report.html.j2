@@ -46,9 +46,9 @@ code { background: var(--card); padding: .05rem .3rem; border-radius: 4px; }
 
 <h2>Phases</h2>
 <table>
-<tr><th>Phase</th><th>Root</th><th>Tool</th><th>Status</th></tr>
+<tr><th>Phase</th><th>Root</th><th>Tool</th><th>Status</th><th>Reason</th></tr>
 {% for p in v.phases %}
-<tr><td>{{ p.phase }} — {{ p.title }}</td><td>{{ p.root }}</td><td>{{ p.tool }}</td><td>{{ p.status }}</td></tr>
+<tr><td>{{ p.phase }} — {{ p.title }}</td><td>{{ p.root }}</td><td>{{ p.tool }}</td><td>{{ p.status }}</td><td>{{ p.reason }}</td></tr>
 {% endfor %}
 </table>
 
