@@ -8,6 +8,7 @@ from codemate.config import Config
 from codemate.exec import CommandExecutor
 from codemate.model import Finding, PhaseStatus
 from codemate.scope.git import ChangeSet
+from codemate.slots import CpuSlots
 from codemate.store import RunHandle
 
 
@@ -19,6 +20,11 @@ class PhaseContext:
     changes: ChangeSet
     executor: CommandExecutor
     jobs: int
+    slots: CpuSlots | None = None
+
+    def __post_init__(self) -> None:
+        if self.slots is None:
+            self.slots = CpuSlots(max(1, self.jobs))
 
 
 @dataclass

@@ -12,6 +12,7 @@ from codemate.exec import CompletedCommand, SubprocessExecutor
 from codemate.phases.base import PhaseContext
 from codemate.scope.git import ChangeSet
 from codemate.scope.roots import ProjectRoot
+from codemate.slots import CpuSlots
 from codemate.store import RunHandle
 from tests.helpers import FakeExecutor, make_fixture_repo
 
@@ -252,4 +253,33 @@ def test_runner_passes_the_adapter_env_to_the_executor(tmp_path):
     assert len(fake.envs) == 2
     for cmd, env in zip(fake.calls, fake.envs, strict=True):
         out_dir = _lcov_path(cmd).parent
-        assert env == {"COVERAGE_FILE": str(out_dir / ".coverage"), "PYTHONDONTWRITEBYTECODE": "1"}
+        assert env == {
+            "COVERAGE_FILE": str(out_dir / ".coverage"),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "CODEMATE_WORKER": env["CODEMATE_WORKER"],
+        }
+
+
+def test_coverage_runs_get_codemate_worker(tmp_path):
+    _two_test_files(tmp_path)
+    fake = FakeExecutor([pytest_rule(TWO_FILES, delay=0.1)])
+    run_coverage(ctx_with(tmp_path, fake, jobs=2), ROOT)
+    assert len(fake.envs) == 2
+    for env in fake.envs:
+        assert env["CODEMATE_WORKER"] in {"1", "2"}
+
+
+def test_coverage_processes_respect_the_shared_slots(tmp_path):
+    _two_test_files(tmp_path)
+    fake = FakeExecutor([pytest_rule(TWO_FILES, delay=0.1)])
+    ctx = ctx_with(tmp_path, fake, jobs=4)
+    ctx.slots = CpuSlots(1)
+    run_coverage(ctx, ROOT)
+    assert fake.max_concurrency == 1
+
+
+def test_coverage_result_lists_repo_relative_test_files(tmp_path):
+    _touch(tmp_path, "apps/web/test/a.test.ts")
+    fake = FakeExecutor([(lambda c: c[0] == "npx", lambda c, cwd: CompletedCommand(0, "", "", 0.0))])
+    res = run_coverage(ctx_with(tmp_path, fake), ProjectRoot("apps/web", "typescript", "vitest"))
+    assert res.test_files == ["apps/web/test/a.test.ts"]

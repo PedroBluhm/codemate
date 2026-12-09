@@ -6,7 +6,7 @@ import json
 import shlex
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from codemate.adapters import ADAPTERS
@@ -27,6 +27,7 @@ class CoverageResult:
     status: PhaseStatus
     coverage: CoverageMap
     test_map: TestMap
+    test_files: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -80,7 +81,10 @@ def _store_cache(path: Path, coverage: CoverageMap, test_map: TestMap) -> None:
 
 
 def _execute(ctx: PhaseContext, root_dir: Path, run: _Run) -> None:
-    run.result = ctx.executor.run(run.cmd, cwd=root_dir, env=run.env, timeout=RUN_TIMEOUT_S)
+    assert ctx.slots is not None
+    with ctx.slots.hold(1) as worker:
+        env = {**run.env, "CODEMATE_WORKER": str(worker)}
+        run.result = ctx.executor.run(run.cmd, cwd=root_dir, env=env, timeout=RUN_TIMEOUT_S)
 
 
 def _build_test_map(
@@ -109,13 +113,14 @@ def _build_test_map(
 
 def run_coverage(ctx: PhaseContext, root: ProjectRoot) -> CoverageResult:
     started = time.monotonic()
+    test_files: list[str] = []
 
     def result(status: str, reason: str | None = None, cov=None, tmap=None) -> CoverageResult:
         ps = PhaseStatus(
             4, root.path, "coverage", status, reason, None, time.monotonic() - started,
             language=root.language,
         )  # fmt: skip
-        return CoverageResult(ps, cov or {}, tmap or {})
+        return CoverageResult(ps, cov or {}, tmap or {}, test_files)
 
     ov = ctx.config.test_override(root.path, root.language)
     adapter = ADAPTERS[root.language]
@@ -123,6 +128,7 @@ def run_coverage(ctx: PhaseContext, root: ProjectRoot) -> CoverageResult:
     files = adapter.test_files(ctx.repo, root, ov)
     if not files:
         return result("skipped", "no test files found")
+    test_files = [(PurePosixPath(root.path) / f).as_posix() for f in files]
 
     cache = None
     if not ctx.changes.dirty:
