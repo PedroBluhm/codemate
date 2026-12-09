@@ -184,7 +184,78 @@ def test_no_config_skips_with_reason(tmp_path, rf, tool):
 def test_no_config_reason_names_the_root_path(tmp_path):
     rf = RootFiles(ProjectRoot("web", "typescript", "vitest"), ["a.ts"])
     out = run_lint(_ctx(tmp_path, FakeExecutor(), _changes("all")), rf)
-    assert out.status.reason == "no ESLint config in web"
+    assert out.status.reason == "no ESLint config in web or above it"
+
+
+@pytest.mark.parametrize(
+    ("rf", "config", "rule"),
+    [
+        (RootFiles(ProjectRoot("packages/a", "typescript", "vitest"), ["packages/a/src/x.ts"]),
+         "eslint.config.mjs", "eslint"),
+        (RootFiles(ProjectRoot("packages/b", "python", "pytest"), ["packages/b/x.py"]),
+         "ruff.toml", "ruff"),
+    ],
+)
+def test_config_at_the_repo_top_covers_a_nested_root(tmp_path, rf, config, rule):
+    (tmp_path / config).write_text("", encoding="utf-8")
+    fake = FakeExecutor([((lambda cmd: rule in cmd), _done())])
+    out = run_lint(_ctx(tmp_path, fake, _changes("all")), rf)
+    assert out.status.status == "ran" and len(fake.calls) == 1
+
+
+def test_config_lookup_stops_at_the_repo_top(tmp_path):
+    (tmp_path / "eslint.config.mjs").write_text("", encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    fake = FakeExecutor([_eslint_rule(_done())])
+    out = run_lint(_ctx(repo, fake, _changes("all")), TS_ROOT)
+    assert out.status.status == "skipped" and fake.calls == []
+
+
+_LONG = "src/" + "deeply_nested_directory_name/" * 3
+
+
+def _first_file_issue(cmd, cwd):
+    """A fake ESLint run: one issue on the first file it was given, to tell the chunks apart."""
+    first = cmd[cmd.index("json") + 1]
+    item = {"filePath": first, "messages": [{"ruleId": "r", "severity": 2, "message": "m", "line": 1}]}
+    return CompletedCommand(1, json.dumps([item]), "", 0.1)
+
+
+def test_long_file_lists_are_split_across_commands_and_merged(tmp_path):
+    repo = _ts_repo(tmp_path)
+    files = [f"{_LONG}module_{i:03d}.ts" for i in range(300)]
+    fake = FakeExecutor([_eslint_rule(_first_file_issue)])
+    out = run_lint(_ctx(repo, fake, _changes("all")), RootFiles(TS_ROOT.root, files))
+    assert out.status.status == "ran"
+    assert len(fake.calls) > 1
+    assert all(len(" ".join(f'"{a}"' for a in cmd)) < 7000 for cmd in fake.calls)
+    assert [f for cmd in fake.calls for f in cmd[cmd.index("json") + 1:]] == files
+    assert [f.location.file for f in out.findings] == [cmd[cmd.index("json") + 1] for cmd in fake.calls]
+
+
+def test_a_failing_chunk_fails_the_phase_with_its_reason(tmp_path):
+    repo = _ts_repo(tmp_path)
+    files = [f"{_LONG}module_{i:03d}.ts" for i in range(300)]
+    answers = iter([_done("[]", 0), _done("", 2, "chunk two broke\n")])
+    fake = FakeExecutor([_eslint_rule(lambda cmd, cwd: next(answers)(cmd, cwd))])
+    out = run_lint(_ctx(repo, fake, _changes("all")), RootFiles(TS_ROOT.root, files))
+    assert out.status.status == "failed" and out.status.reason == "eslint failed: chunk two broke"
+    assert len(fake.calls) == 2 and out.findings == []
+
+
+def test_ruff_chunks_reuse_the_command_that_was_found_installed(tmp_path):
+    repo = _py_repo(tmp_path)
+    files = [f"{_LONG}module_{i:03d}.py" for i in range(300)]
+    fake = FakeExecutor([
+        (lambda cmd: "-m" in cmd, _done("", 1, "No module named ruff\n")),
+        (lambda cmd: cmd[0] == "ruff", _done()),
+    ])
+    out = run_lint(_ctx(repo, fake, _changes("all")), RootFiles(PY_ROOT.root, files))
+    assert out.status.status == "ran"
+    assert "-m" in fake.calls[0] and len(fake.calls) > 2
+    assert all(cmd[0] == "ruff" for cmd in fake.calls[1:])
+    assert [f for cmd in fake.calls[1:] for f in cmd[cmd.index("--exit-zero") + 1:]] == files
 
 
 def test_eslint_all_mode_reports_every_issue(tmp_path):
