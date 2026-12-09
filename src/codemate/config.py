@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
+
+from codemate.scope.roots import Language
 
 
 class ConfigError(Exception):
@@ -33,10 +36,16 @@ class TestOverride:
     python: str | None = None
 
 
+DEFAULT_CLASS_STRING_PATTERN = (
+    r"""^['"`]?(h-|bg-|grid|flex|text-|border|w-|inline-|min-|shrink|sr-only|truncate|px-|gap-|mt-|ml-|rounded)"""
+)
+
+
 @dataclass
 class MutationConfig:
     parallel: bool = True
     browser: bool = False
+    class_string_pattern: str = DEFAULT_CLASS_STRING_PATTERN
 
 
 @dataclass
@@ -61,6 +70,10 @@ class Config:
     mutation: MutationConfig = field(default_factory=MutationConfig)
     nplusone: NPlusOneConfig = field(default_factory=NPlusOneConfig)
     jobs: int | None = None
+
+    def test_override(self, root_path: str, language: str) -> TestOverride | None:
+        """The ``<path>:<language>`` entry, else the plain ``<path>`` entry, else None."""
+        return self.tests.get(f"{root_path}:{language}") or self.tests.get(root_path)
 
 
 CONFIG_FILE = "codemate.toml"
@@ -164,6 +177,16 @@ def _normalize_root(root: str) -> str:
     return "" if path == "." else path
 
 
+def _test_key(raw: str) -> str:
+    """Normalize a ``[tests]`` key: ``<path>`` or ``<path>:<language>``."""
+    path, sep, language = raw.rpartition(":")
+    if not sep or "/" in language:
+        return _normalize_root(raw)
+    if language not in get_args(Language):
+        raise ConfigError(f"tests: unknown language '{language}' in '{raw}'")
+    return f"{_normalize_root(path)}:{language}"
+
+
 def _parse_tests(raw: Any) -> dict[str, TestOverride]:
     if not isinstance(raw, dict):
         raise ConfigError("tests: expected a table")
@@ -178,7 +201,7 @@ def _parse_tests(raw: Any) -> dict[str, TestOverride]:
             else:
                 _check_type(f"{name}.{key}", value, str)
             setattr(override, key, value)
-        key = _normalize_root(root)
+        key = _test_key(root)
         if key in result:
             raise ConfigError(f"tests: duplicate root {key!r} (from {root!r})")
         result[key] = override
@@ -239,4 +262,8 @@ def load_config(repo: Path, cli: Mapping[str, Any], env: Mapping[str, str]) -> C
     _apply_cli(cfg, cli)
     if cfg.jobs is not None and cfg.jobs < 1:
         raise ConfigError(f"jobs: expected 1 or more, got {cfg.jobs}")
+    try:
+        re.compile(cfg.mutation.class_string_pattern)
+    except re.error as exc:
+        raise ConfigError(f"mutation.class_string_pattern: invalid regular expression: {exc}") from exc
     return cfg

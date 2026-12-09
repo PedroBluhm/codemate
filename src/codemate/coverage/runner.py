@@ -117,7 +117,7 @@ def run_coverage(ctx: PhaseContext, root: ProjectRoot) -> CoverageResult:
         )  # fmt: skip
         return CoverageResult(ps, cov or {}, tmap or {})
 
-    ov = ctx.config.tests.get(root.path)
+    ov = ctx.config.test_override(root.path, root.language)
     adapter = ADAPTERS[root.language]
     root_dir = ctx.repo / root.path
     files = adapter.test_files(ctx.repo, root, ov)

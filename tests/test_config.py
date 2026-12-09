@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from codemate.config import Config, ConfigError, load_config
@@ -161,3 +163,38 @@ def test_jobs_below_one_is_a_config_error(tmp_path, toml, env, cli):
     (tmp_path / "codemate.toml").write_text(toml, encoding="utf-8")
     with pytest.raises(ConfigError, match="jobs"):
         load_config(tmp_path, cli, env)
+
+
+def test_class_string_pattern_default_matches_tailwind_literal(tmp_path):
+    pattern = load_config(tmp_path, {}, {}).mutation.class_string_pattern
+    assert re.match(pattern, '"h-4 w-4 rounded"')
+    assert not re.match(pattern, '"percent must be between 0 and 100"')
+
+
+def test_class_string_pattern_rejects_invalid_regex(tmp_path):
+    (tmp_path / "codemate.toml").write_text('[mutation]\nclass_string_pattern = "(["\n')
+    with pytest.raises(ConfigError, match="mutation.class_string_pattern: invalid regular expression"):
+        load_config(tmp_path, {}, {})
+
+
+def test_test_override_prefers_the_language_key(tmp_path):
+    (tmp_path / "codemate.toml").write_text(
+        '[tests]\n"apps/api" = { command = "a" }\n"apps/api:python" = { command = "b" }\n'
+    )
+    cfg = load_config(tmp_path, {}, {})
+    assert cfg.test_override("apps/api", "python").command == "b"
+    assert cfg.test_override("apps/api", "typescript").command == "a"
+    assert cfg.test_override("apps/web", "typescript") is None
+
+
+def test_test_override_language_key_normalizes_the_path(tmp_path):
+    (tmp_path / "codemate.toml").write_text('[tests]\n"./apps/api/:python" = { command = "b" }\n".:typescript" = { command = "c" }\n')
+    cfg = load_config(tmp_path, {}, {})
+    assert cfg.test_override("apps/api", "python").command == "b"
+    assert cfg.test_override("", "typescript").command == "c"
+
+
+def test_test_override_rejects_an_unknown_language(tmp_path):
+    (tmp_path / "codemate.toml").write_text('[tests]\n"apps/api:ruby" = { command = "x" }\n')
+    with pytest.raises(ConfigError, match="unknown language 'ruby' in 'apps/api:ruby'"):
+        load_config(tmp_path, {}, {})

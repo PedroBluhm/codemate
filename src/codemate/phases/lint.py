@@ -80,7 +80,7 @@ def _run_installed(
 
 def _lint(ctx: PhaseContext, linter: Linter, rf: RootFiles, root_dir: Path, where: str) -> list[LintIssue]:
     """Issues from every chunk of the root's files; raises ``_Stop`` when a chunk cannot be linted."""
-    ov = ctx.config.tests.get(rf.root.path)
+    ov = ctx.config.test_override(rf.root.path, rf.root.language)
     issues: list[LintIssue] = []
     known: int | None = None
     for chunk in _chunks(_in_root(rf.files, rf.root.path)):
