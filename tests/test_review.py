@@ -268,3 +268,61 @@ def test_python_and_typescript_roots_in_one_directory_stay_apart(tmp_path):
 
     md = (h.dir / "report.md").read_text(encoding="utf-8")
     assert "| . (python) | coverage | ran |" in md and "| . (typescript) | coverage | ran |" in md
+
+
+def _phase_states(handle) -> list[tuple[int, str, str | None]]:
+    return [(p.phase, p.status, p.reason) for p in handle.read_info().phases if p.root is not None]
+
+
+def test_a_failure_while_recording_fails_the_phase_and_still_ends_the_run(tmp_path, monkeypatch):
+    repo = make_fixture_repo("py-pytest", tmp_path)
+
+    def broken(self, outcome):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("codemate.review._Recorder.record", broken)
+    h = review(repo, ReviewOptions(phases={0, 3}), executor=_fake_all_ok())
+    states = _phase_states(h)
+    assert {(phase, status) for phase, status, _ in states} == {(0, "failed"), (3, "failed"), (4, "skipped")}
+    assert all(reason == "OSError: disk full" for _, status, reason in states if status == "failed")
+    assert h.read_info().state == "ended" and (h.dir / "report.md").exists()
+
+
+def test_statuses_left_pending_by_a_crashed_task_are_failed_when_the_run_ends(tmp_path, monkeypatch):
+    repo = make_fixture_repo("py-pytest", tmp_path)
+
+    def escaped(self, keys, fn):
+        raise RuntimeError("worker died")
+
+    monkeypatch.setattr("codemate.review._Recorder.guarded", escaped)
+    h = review(repo, ReviewOptions(), executor=_fake_all_ok())
+    states = _phase_states(h)
+    assert states and all(s[1:] == ("failed", "RuntimeError: worker died") for s in states), states
+    assert h.read_info().state == "ended"
+
+
+def test_an_error_before_the_phases_start_still_ends_the_run(tmp_path, monkeypatch):
+    repo = make_fixture_repo("py-pytest", tmp_path)
+
+    def broken(ctx, rf):
+        raise RuntimeError("no tasks")
+
+    monkeypatch.setattr("codemate.review._root_tasks", broken)
+    with pytest.raises(RuntimeError):
+        review(repo, ReviewOptions(), executor=_fake_all_ok())
+    assert RunStore(repo).resolve().read_info().state == "ended"
+
+
+@pytest.mark.parametrize("jobs", ["0", "-1", "x"])
+def test_cli_jobs_below_one_is_a_usage_error_before_any_run(tmp_path, jobs):
+    repo = make_fixture_repo("py-pytest", tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        main(["review", "--repo", str(repo), "--jobs", jobs])
+    assert exc.value.code == 2 and not (repo / ".codemate").exists()
+
+
+def test_config_jobs_below_one_exits_2_before_any_run(tmp_path, capsys):
+    repo = make_fixture_repo("py-pytest", tmp_path)
+    (repo / "codemate.toml").write_text("jobs = 0\n", encoding="utf-8")
+    assert main(["review", "--repo", str(repo)]) == 2
+    assert "jobs" in capsys.readouterr().err and not (repo / ".codemate").exists()

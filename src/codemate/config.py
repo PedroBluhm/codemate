@@ -237,4 +237,6 @@ def load_config(repo: Path, cli: Mapping[str, Any], env: Mapping[str, str]) -> C
     _apply_file(cfg, _read_file(repo))
     _apply_env(cfg, env)
     _apply_cli(cfg, cli)
+    if cfg.jobs is not None and cfg.jobs < 1:
+        raise ConfigError(f"jobs: expected 1 or more, got {cfg.jobs}")
     return cfg

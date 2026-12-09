@@ -25,7 +25,7 @@ from codemate.phases.lizard_metrics import (
 )
 from codemate.render.report import render_reports
 from codemate.scope.git import collect_changes
-from codemate.scope.roots import RootFiles, find_roots
+from codemate.scope.roots import RootFiles, RootsResult, find_roots
 from codemate.store import RunHandle, RunStore
 
 _PLACEHOLDERS = {
@@ -50,6 +50,14 @@ class ReviewOptions:
 def _status(key: _Key, status: str, reason: str | None = None) -> PhaseStatus:
     phase, root, language, tool = key
     return PhaseStatus(phase, root, tool, status, reason, language=language)  # type: ignore[arg-type]
+
+
+def _key(status: PhaseStatus) -> _Key:
+    return (status.phase, status.root, status.language, status.tool)
+
+
+def _describe(error: BaseException) -> str:
+    return f"{type(error).__name__}: {error}"
 
 
 def _root_tasks(ctx: PhaseContext, rf: RootFiles) -> list[_Task]:
@@ -80,28 +88,28 @@ class _Recorder:
         self._seen: set[str] = set()
         self._lock = threading.Lock()
 
-    def record(self, outcomes: list[PhaseOutcome]) -> None:
-        for outcome in outcomes:
-            if outcome.status.phase not in self.enabled:
-                continue
-            with self._lock:
-                fresh = [f for f in outcome.findings if f.id not in self._seen]
-                self._seen.update(f.id for f in fresh)
-            self.run.append_findings(fresh)
-            self.run.update_phase(outcome.status)
+    def record(self, outcome: PhaseOutcome) -> None:
+        with self._lock:
+            fresh = [f for f in outcome.findings if f.id not in self._seen]
+            self._seen.update(f.id for f in fresh)
+        self.run.append_findings(fresh)
+        self.run.update_phase(outcome.status)
 
     def guarded(self, keys: list[_Key], fn: Callable[[], list[PhaseOutcome]]) -> None:
+        """Run ``fn`` and record its outcomes; any error fails the statuses not yet recorded."""
         live = [k for k in keys if k[0] in self.enabled]
-        for key in live:
-            self.run.update_phase(_status(key, "running"))
+        recorded: set[_Key] = set()
         try:
-            outcomes = fn()
-        except Exception as e:  # noqa: BLE001 - a phase must never stop the others
-            reason = f"{type(e).__name__}: {e}"
             for key in live:
-                self.run.update_phase(_status(key, "failed", reason))
-            return
-        self.record(outcomes)
+                self.run.update_phase(_status(key, "running"))
+            for outcome in fn():
+                if outcome.status.phase in self.enabled:
+                    self.record(outcome)
+                    recorded.add(_key(outcome.status))
+        except Exception as e:  # noqa: BLE001 - a phase must never stop the others
+            for key in live:
+                if key not in recorded:
+                    self.run.update_phase(_status(key, "failed", _describe(e)))
 
 
 def _coverage_task(ctx: PhaseContext, rf: RootFiles) -> list[PhaseOutcome]:
@@ -125,9 +133,61 @@ def _resolve_jobs(opts: ReviewOptions, config: Config) -> int:
     return opts.jobs or config.jobs or os.cpu_count() or 1
 
 
+def _register(run: RunHandle, info: RunInfo, tasks: list[_Task], found: RootsResult, enabled: set[int]) -> None:
+    """Write every status up front: disabled ones are final, the rest start pending."""
+    registry: list[_Key] = [key for keys, _ in tasks for key in keys]
+    if not found.roots:
+        registry += [(n, None, None, "codemate") for n in (0, 3, 4)]
+    statuses: dict[_Key, PhaseStatus] = {}
+    for key in registry:
+        if key[0] not in enabled:
+            statuses[key] = _status(key, "skipped", "disabled")
+        elif key[1] is None:
+            statuses[key] = _status(key, "skipped", "no files to review")
+        else:
+            statuses[key] = _status(key, "pending")
+    if found.orphans:
+        key = (0, None, None, "codemate")
+        reason = "no project manifest for: " + ", ".join(found.orphans)
+        statuses[key] = _status(key, "skipped", reason if 0 in enabled else "disabled")
+    for phase, reason in _PLACEHOLDERS.items():
+        key = (phase, None, None, "codemate")
+        statuses[key] = _status(key, "skipped", reason)
+    info.phases = list(statuses.values())
+    run.write_info(info)
+
+
+def _run_tasks(rec: _Recorder, tasks: list[_Task], jobs: int) -> dict[_Key, str]:
+    """Run the enabled tasks in parallel; return a reason for each status whose task crashed."""
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {
+            pool.submit(rec.guarded, keys, fn): keys
+            for keys, fn in tasks
+            if any(key[0] in rec.enabled for key in keys)
+        }
+    crashed: dict[_Key, str] = {}
+    for future, keys in futures.items():
+        error = future.exception()
+        if error is not None:
+            crashed.update(dict.fromkeys(keys, _describe(error)))
+    return crashed
+
+
+def _end(run: RunHandle, reasons: dict[_Key, str]) -> None:
+    """Mark the run ended; a status still pending or running never finished, so it failed."""
+    info = run.read_info()
+    for p in info.phases:
+        if p.status in ("pending", "running"):
+            p.status = "failed"
+            p.reason = reasons.get(_key(p), "phase did not finish")
+    info.state = "ended"
+    run.write_info(info)
+
+
 def review(
     repo: Path, opts: ReviewOptions, executor: CommandExecutor | None = None
 ) -> RunHandle:
+    """Review the work tree whose top level is ``repo``; the run always ends, whatever fails."""
     repo = Path(repo)
     cli = {"base": opts.base, "jobs": opts.jobs, "phases": opts.phases}
     config = load_config(repo, cli, os.environ)
@@ -152,40 +212,14 @@ def review(
         phases=[],
     )
     run = store.create_run(info)
-    run.write_json("changes.json", changes.to_dict())
-    ctx = PhaseContext(repo, run, config, changes, executor or SubprocessExecutor(), jobs)
-    tasks = [task for rf in found.roots for task in _root_tasks(ctx, rf)]
-
-    # Register every status up front: disabled ones are final, the rest start pending.
-    registry: list[_Key] = [key for keys, _ in tasks for key in keys]
-    if not found.roots:
-        registry += [(n, None, None, "codemate") for n in (0, 3, 4)]
-    statuses: dict[_Key, PhaseStatus] = {}
-    for key in registry:
-        if key[0] not in enabled:
-            statuses[key] = _status(key, "skipped", "disabled")
-        elif key[1] is None:
-            statuses[key] = _status(key, "skipped", "no files to review")
-        else:
-            statuses[key] = _status(key, "pending")
-    if found.orphans:
-        key = (0, None, None, "codemate")
-        reason = "no project manifest for: " + ", ".join(found.orphans)
-        statuses[key] = _status(key, "skipped", reason if 0 in enabled else "disabled")
-    for phase, reason in _PLACEHOLDERS.items():
-        key = (phase, None, None, "codemate")
-        statuses[key] = _status(key, "skipped", reason)
-    info.phases = list(statuses.values())
-    run.write_info(info)
-
-    rec = _Recorder(run, enabled)
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        for keys, fn in tasks:
-            if any(key[0] in enabled for key in keys):
-                pool.submit(rec.guarded, keys, fn)
-
-    info = run.read_info()
-    info.state = "ended"
-    run.write_info(info)
+    crashed: dict[_Key, str] = {}
+    try:
+        run.write_json("changes.json", changes.to_dict())
+        ctx = PhaseContext(repo, run, config, changes, executor or SubprocessExecutor(), jobs)
+        tasks = [task for rf in found.roots for task in _root_tasks(ctx, rf)]
+        _register(run, info, tasks, found, enabled)
+        crashed = _run_tasks(_Recorder(run, enabled), tasks, jobs)
+    finally:
+        _end(run, crashed)
     render_reports(run)
     return run

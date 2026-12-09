@@ -38,12 +38,22 @@ def _phases(text: str) -> set[int]:
         raise argparse.ArgumentTypeError(f"invalid phase list: {text!r}") from None
 
 
+def _jobs(text: str) -> int:
+    try:
+        jobs = int(text)
+    except ValueError:
+        jobs = 0
+    if jobs < 1:
+        raise argparse.ArgumentTypeError(f"invalid job count: {text!r} (expected 1 or more)")
+    return jobs
+
+
 def _add_review_args(sub: argparse.ArgumentParser) -> None:
     sub.add_argument("--repo", type=Path, default=Path.cwd())
     sub.add_argument("--base", default=None)
     sub.add_argument("--all", dest="all_files", action="store_true")
     sub.add_argument("--phases", type=_phases, default=None)
-    sub.add_argument("--jobs", type=int, default=None)
+    sub.add_argument("--jobs", type=_jobs, default=None)
 
 
 _SEVERITIES = [str(s) for s in Severity]

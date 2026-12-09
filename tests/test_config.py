@@ -151,3 +151,13 @@ def test_tests_root_keys_colliding_raise(tmp_path):
     (tmp_path / "codemate.toml").write_text('[tests]\n"" = { command = "a" }\n"." = { command = "b" }\n')
     with pytest.raises(ConfigError, match="duplicate root"):
         load_config(tmp_path, {}, {})
+
+
+@pytest.mark.parametrize(
+    ("toml", "env", "cli"),
+    [("jobs = 0\n", {}, {}), ("", {"CODEMATE_JOBS": "-2"}, {}), ("", {}, {"jobs": 0})],
+)
+def test_jobs_below_one_is_a_config_error(tmp_path, toml, env, cli):
+    (tmp_path / "codemate.toml").write_text(toml, encoding="utf-8")
+    with pytest.raises(ConfigError, match="jobs"):
+        load_config(tmp_path, cli, env)
