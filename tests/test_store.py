@@ -249,3 +249,11 @@ def test_heartbeat_round_trip(tmp_path):
     assert run.read_heartbeat() is None
     run.write_heartbeat(1765262400.25)
     assert run.read_heartbeat() == 1765262400.25
+
+
+def test_read_findings_ignores_a_tail_torn_inside_a_multibyte_character(tmp_path):
+    run = new_run(tmp_path)
+    run.append_findings([FINDING])
+    with open(run.dir / "findings.jsonl", "ab") as fh:
+        fh.write(b'{"title": "caf' + "é".encode()[:1])
+    assert [f.id for f in run.read_findings()] == [FINDING.id]

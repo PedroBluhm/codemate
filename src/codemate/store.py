@@ -29,11 +29,11 @@ _LOCKS: dict[Path, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
 
 
-def _read_text(path: Path) -> str:
+def _read_text(path: Path, errors: str = "strict") -> str:
     """Read a file, retrying while Windows refuses it because the writer is replacing it."""
     for attempt in range(REPLACE_RETRIES):
         try:
-            return path.read_text(encoding=_ENC)
+            return path.read_text(encoding=_ENC, errors=errors)
         except PermissionError:
             if attempt == REPLACE_RETRIES - 1:
                 raise
@@ -147,8 +147,9 @@ class RunHandle:
         with self._lock:
             if not path.exists():
                 return []
-            text = _read_text(path)
-        # A last segment without its newline is a line the engine is still writing.
+            text = _read_text(path, errors="replace")
+        # A last segment without its newline is a line the engine is still writing, possibly cut inside a
+        # multi-byte character: decode leniently, since any replacement character lands in that tail.
         complete = text.split("\n")[:-1]
         return [json.loads(line) for line in complete if line.strip()]
 
