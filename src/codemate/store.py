@@ -12,6 +12,7 @@ from typing import Any
 from codemate.model import Annotation, Finding, PhaseStatus, RunInfo
 
 _ENC = "utf-8"
+OWN_DIR = ".codemate"
 
 
 # One lock per run directory, shared by every handle for that run.
@@ -119,7 +120,7 @@ class RunHandle:
 
 class RunStore:
     def __init__(self, repo: Path) -> None:
-        self.root = Path(repo) / ".codemate"
+        self.root = Path(repo) / OWN_DIR
 
     @property
     def _runs(self) -> Path:
@@ -136,11 +137,19 @@ class RunStore:
     def create_run(self, info: RunInfo) -> RunHandle:
         run_dir = self._runs / info.id
         (run_dir / "raw").mkdir(parents=True, exist_ok=True)
+        self._ignore_self()
         handle = RunHandle(run_dir)
         handle.write_info(info)
         with open(self._runs / "LATEST", "w", encoding=_ENC, newline="\n") as fh:
             fh.write(info.id + "\n")
         return handle
+
+    def _ignore_self(self) -> None:
+        """Keep ``.codemate/`` out of git, so a later run never reviews an earlier run's output."""
+        ignore = self.root / ".gitignore"
+        if not ignore.exists():
+            with open(ignore, "w", encoding=_ENC, newline="\n") as fh:
+                fh.write("*\n")
 
     def resolve(self, run_id: str = "latest") -> RunHandle:
         if run_id == "latest":

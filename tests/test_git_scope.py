@@ -4,7 +4,13 @@ import pytest
 from helpers import drop, edit, lines, make_repo
 
 from codemate.model import Location, Scope
-from codemate.scope.git import ChangeSet, ScopeError, classify, collect_changes
+from codemate.scope.git import (
+    ChangeSet,
+    ScopeError,
+    classify,
+    collect_changes,
+    repo_toplevel,
+)
 
 
 def test_committed_and_uncommitted_edits_are_both_changed(tmp_path):
@@ -123,3 +129,55 @@ def test_empty_untracked_file_is_a_changed_file(tmp_path):
     cs = collect_changes(repo, "main", False)
     assert cs.changed_lines["empty.py"] == set() and "empty.py" in cs.files
     assert classify(Location("empty.py", 1, 1), cs) is Scope.CHANGED_FILE
+
+
+def test_codemate_dir_is_never_part_of_the_change_scope(tmp_path):
+    # A .codemate/ left by an older run, without its own ignore file.
+    repo = make_repo(tmp_path, base={"a.py": lines(3)}, untracked={".codemate/runs/r1/run.json": "{}\n"})
+    for all_files in (False, True):
+        cs = collect_changes(repo, "main", all_files)
+        assert cs.dirty is False
+        assert not any(f.startswith(".codemate/") for f in [*cs.files, *cs.changed_lines])
+
+
+def test_untracked_nested_repo_is_skipped_not_a_crash(tmp_path):
+    repo = make_repo(tmp_path, base={"a.py": "x\n"}, untracked={"new.py": "1\n"})
+    nested = repo / "nested"
+    nested.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
+    (nested / "z.py").write_text("z\n", encoding="utf-8")
+    for all_files in (False, True):
+        cs = collect_changes(repo, "main", all_files)
+        assert "new.py" in cs.files
+        assert not any(f.startswith("nested") for f in [*cs.files, *cs.changed_lines])
+
+
+def test_all_mode_leaves_out_tracked_files_deleted_from_the_working_tree(tmp_path):
+    repo = make_repo(tmp_path, base={"a.py": lines(3), "b.py": lines(3)})
+    (repo / "b.py").unlink()
+    cs = collect_changes(repo, "main", all_files=True)
+    assert cs.files == ["a.py"]
+
+
+def test_repo_toplevel_resolves_a_subdirectory(tmp_path):
+    repo = make_repo(tmp_path, base={"pkg/a.py": "x\n"})
+    assert repo_toplevel(repo / "pkg") == repo.resolve()
+    assert repo_toplevel(repo) == repo.resolve()
+
+
+def test_repo_toplevel_rejects_non_repos_and_missing_paths(tmp_path):
+    with pytest.raises(ScopeError, match="not a git repository"):
+        repo_toplevel(tmp_path)
+    with pytest.raises(ScopeError, match="does not exist"):
+        repo_toplevel(tmp_path / "nope")
+
+
+def test_missing_git_is_a_scope_error(tmp_path, monkeypatch):
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr("codemate.scope.git.subprocess.run", no_git)
+    with pytest.raises(ScopeError, match="git"):
+        repo_toplevel(tmp_path)
+    with pytest.raises(ScopeError, match="git"):
+        collect_changes(tmp_path, "main", False)

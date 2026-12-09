@@ -25,7 +25,7 @@ from codemate.model import (
 )
 from codemate.render import render_reports
 from codemate.review import ReviewOptions, review
-from codemate.scope.git import ChangeSet, ScopeError, classify
+from codemate.scope.git import ChangeSet, ScopeError, classify, repo_toplevel
 from codemate.store import RunHandle, RunNotFound, RunStore
 
 COMMANDS = ("review", "findings", "show", "annotate", "add-finding", "render")
@@ -96,7 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _run_review(args: argparse.Namespace) -> int:
     opts = ReviewOptions(args.base, args.all_files, args.phases, args.jobs)
     try:
-        handle = review(args.repo.resolve(), opts)
+        handle = review(args.repo, opts)
     except (ScopeError, ConfigError) as e:
         print(e, file=sys.stderr)
         return 2
@@ -117,7 +117,7 @@ def _repo_relative(repo: Path, file: str) -> str:
 
 
 def _open_run(args: argparse.Namespace) -> tuple[Path, RunHandle]:
-    repo = args.repo.resolve()
+    repo = args.repo
     try:
         return repo, RunStore(repo).resolve(args.run)
     except RunNotFound:
@@ -266,6 +266,12 @@ def _utf8_streams() -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     _utf8_streams()
     args = build_parser().parse_args(argv)
+    try:
+        # git reports paths from the top level; a subdirectory --repo would see none of them.
+        args.repo = repo_toplevel(args.repo)
+    except ScopeError as e:
+        print(e, file=sys.stderr)
+        return 2
     if args.command == "review":
         return _run_review(args)
     try:

@@ -149,3 +149,20 @@ def test_json_roundtrip_and_raw_dir(tmp_path):
     assert h.read_json("scope.json") == {"a": [1, "é"]}
     d = h.raw_dir("lizard", "py")
     assert d.is_dir() and d == h.dir / "raw" / "lizard" / "py"
+
+
+def test_create_run_makes_codemate_dir_ignore_itself(tmp_path):
+    RunStore(tmp_path).create_run(make_info())
+    assert (tmp_path / ".codemate" / ".gitignore").read_text(encoding="utf-8") == "*\n"
+
+
+def test_create_run_restores_a_missing_ignore_file_and_keeps_an_existing_one(tmp_path):
+    store = RunStore(tmp_path)
+    store.create_run(make_info(id="r1"))
+    ignore = tmp_path / ".codemate" / ".gitignore"
+    ignore.unlink()
+    store.create_run(make_info(id="r2"))
+    assert ignore.read_text(encoding="utf-8") == "*\n"
+    ignore.write_text("runs/\n", encoding="utf-8")
+    store.create_run(make_info(id="r3"))
+    assert ignore.read_text(encoding="utf-8") == "runs/\n"

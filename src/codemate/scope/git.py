@@ -8,8 +8,11 @@ from pathlib import Path
 from typing import Literal
 
 from codemate.model import Location, Scope
+from codemate.store import OWN_DIR
 
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+# Pathspec for every git query: the whole tree except Codemate's own output.
+_SCOPE = ("--", ".", f":(exclude){OWN_DIR}")
 
 
 class ScopeError(Exception):
@@ -51,15 +54,18 @@ class ChangeSet:
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-c", "core.quotepath=false", *args],
-        check=False,
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    try:
+        return subprocess.run(
+            ["git", "-c", "core.quotepath=false", *args],
+            check=False,
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as e:  # git not installed, or cwd unusable
+        raise ScopeError(f"could not run git in {repo}: {e}") from None
 
 
 def _git_ok(repo: Path, *args: str) -> str:
@@ -98,14 +104,32 @@ def _parse_diff(diff: str) -> tuple[dict[str, set[int]], set[str]]:
     return changed, renamed
 
 
-def _line_count(path: Path) -> int:
-    data = path.read_bytes()
+def _line_count(path: Path) -> int | None:
+    """Lines in a regular file; None for a directory (an untracked nested repository) or an unreadable file."""
+    if not path.is_file():
+        return None
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
     if not data:
         return 0
     return data.count(b"\n") + (0 if data.endswith(b"\n") else 1)
 
 
+def repo_toplevel(path: Path) -> Path:
+    """The top-level directory of the git work tree that contains ``path``."""
+    path = Path(path)
+    if not path.is_dir():
+        raise ScopeError(f"repo path does not exist or is not a directory: {path}")
+    result = _git(path, "rev-parse", "--show-toplevel")
+    if result.returncode != 0:
+        raise ScopeError(f"not a git repository: {path}")
+    return Path(result.stdout.strip()).resolve()
+
+
 def collect_changes(repo: Path, base_ref: str, all_files: bool) -> ChangeSet:
+    """Change set of the work tree at ``repo`` (its top level) against the merge-base with ``base_ref``."""
     repo = Path(repo)
     if _git(repo, "rev-parse", "--is-inside-work-tree").returncode != 0:
         raise ScopeError(f"not a git repository: {repo}")
@@ -113,21 +137,26 @@ def collect_changes(repo: Path, base_ref: str, all_files: bool) -> ChangeSet:
         raise ScopeError(f"base ref '{base_ref}' not found; pass --base")
     base_sha = _git_ok(repo, "merge-base", base_ref, "HEAD").strip()
     head_sha = _git_ok(repo, "rev-parse", "HEAD").strip()
-    dirty = bool(_git_ok(repo, "status", "--porcelain").strip())
+    dirty = bool(_git_ok(repo, "status", "--porcelain", *_SCOPE).strip())
 
     diff = _git_ok(repo, "diff", "-U0", "--no-color", "--no-ext-diff", "-M",
-                   "--src-prefix=a/", "--dst-prefix=b/", base_sha)
+                   "--src-prefix=a/", "--dst-prefix=b/", base_sha, *_SCOPE)
     changed, renamed = _parse_diff(diff)
 
-    untracked = [p for p in _git_ok(repo, "ls-files", "--others", "--exclude-standard").splitlines() if p]
-    for rel in untracked:
-        changed[rel] = set(range(1, _line_count(repo / rel) + 1))
+    untracked: list[str] = []
+    for rel in _git_ok(repo, "ls-files", "--others", "--exclude-standard", *_SCOPE).splitlines():
+        count = _line_count(repo / rel) if rel else None
+        if count is not None:
+            untracked.append(rel)
+            changed[rel] = set(range(1, count + 1))
 
     if all_files:
-        tracked = [p for p in _git_ok(repo, "ls-files").splitlines() if p]
-        files = sorted(set(tracked) | set(untracked))
+        tracked = [p for p in _git_ok(repo, "ls-files", *_SCOPE).splitlines() if p]
+        candidates = set(tracked) | set(untracked)
     else:
-        files = sorted(set(changed) | renamed | set(untracked))
+        candidates = set(changed) | renamed | set(untracked)
+    # A tracked file deleted from the work tree has nothing left to analyze.
+    files = sorted(f for f in candidates if (repo / f).is_file())
     return ChangeSet("all" if all_files else "changed", base_ref, base_sha, head_sha, dirty, files, changed)
 
 

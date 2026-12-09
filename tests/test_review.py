@@ -11,6 +11,7 @@ import pytest
 from codemate.cli import main
 from codemate.exec import CompletedCommand, SubprocessExecutor
 from codemate.review import ReviewOptions, review
+from codemate.store import RunStore
 from tests.helpers import FakeExecutor, make_fixture_repo
 
 RUFF = json.loads((Path(__file__).parent / "data" / "ruff.json").read_text(encoding="utf-8"))
@@ -139,8 +140,7 @@ def test_python_fixture_end_to_end(tmp_path):
     rules = {f.rule for f in h.read_findings()}
     assert {"CM-CPLX", "CM-PARAMS", "CM-DUP", "CM-COV", "CM-LINT"} <= rules
     assert (h.dir / "report.md").exists() and (h.dir / "report.html").exists()
-    porcelain = _git(repo, "status", "--porcelain")
-    assert all(line.startswith("?? .codemate/") or line == "?? codemate.toml" for line in porcelain), porcelain
+    assert _git(repo, "status", "--porcelain") == ["?? codemate.toml"]
 
 
 @pytest.mark.slow
@@ -153,7 +153,7 @@ def test_typescript_fixture_end_to_end(tmp_path):
     rules = {f.rule for f in h.read_findings()}
     assert {"CM-CPLX", "CM-PARAMS", "CM-DUP", "CM-COV", "CM-LINT"} <= rules
     assert (h.dir / "report.md").exists() and (h.dir / "report.html").exists()
-    assert all(line.startswith("?? .codemate/") for line in _git(repo, "status", "--porcelain"))
+    assert _git(repo, "status", "--porcelain") == []
 
 
 
@@ -166,3 +166,34 @@ def test_lizard_is_not_run_when_phases_0_and_3_are_disabled(tmp_path, monkeypatc
     statuses = _statuses(h)
     for key in [(0, "lizard"), (3, "lizard")]:
         assert (statuses[key].status, statuses[key].reason) == ("skipped", "disabled")
+
+
+def test_a_second_run_does_not_review_the_first_runs_output(tmp_path):
+    repo = make_fixture_repo("py-pytest", tmp_path)
+    review(repo, ReviewOptions(phases={0}), executor=_fake_all_ok())
+    h = review(repo, ReviewOptions(phases={0}), executor=_fake_all_ok())
+    changes = h.read_json("changes.json")
+    assert h.read_info().dirty is False and changes["dirty"] is False
+    assert not any(".codemate" in f for f in [*changes["files"], *changes["changed_lines"]])
+    assert _git(repo, "status", "--porcelain") == []
+
+
+def test_cli_review_from_a_subdirectory_reviews_the_whole_repo(tmp_path, capsys, monkeypatch):
+    repo = make_fixture_repo("py-pytest", tmp_path)
+    monkeypatch.setattr("codemate.review.SubprocessExecutor", _fake_all_ok)
+    monkeypatch.chdir(repo / "billing")
+    assert main(["review", "--phases", "0"]) == 0
+    run_dir = Path(capsys.readouterr().out.strip().splitlines()[-1])
+    assert run_dir.parent.parent == (repo / ".codemate").resolve()
+    assert not (repo / "billing" / ".codemate").exists()
+    h = RunStore(repo).resolve()
+    assert h.read_info().roots == [{"path": "", "language": "python", "test_runner": "pytest"}]
+    assert any(f.rule == "CM-CPLX" and f.location.file == "billing/rules.py" for f in h.read_findings())
+
+
+@pytest.mark.parametrize(("kind", "message"), [("missing", "does not exist"), ("plain", "not a git repository")])
+def test_cli_review_outside_a_git_repo_exits_2(tmp_path, capsys, kind, message):
+    target = tmp_path / "nope" if kind == "missing" else tmp_path
+    assert main(["review", "--repo", str(target)]) == 2
+    assert message in capsys.readouterr().err
+    assert not (tmp_path / ".codemate").exists()

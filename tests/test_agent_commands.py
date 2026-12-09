@@ -1,6 +1,7 @@
 """Agent-facing commands: findings, show, annotate, add-finding, render."""
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,7 @@ def _finding(id, rule, sev, file, line, scope, title="t", details=None, end=None
 def repo(tmp_path):
     root = tmp_path / "repo"
     (root / "pkg").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
     (root / "pkg" / "a.py").write_text(SRC, encoding="utf-8")
     (root / "pkg" / "b.py").write_text(SRC, encoding="utf-8")
     info = RunInfo("run1", "ended", "changed", "main", "a" * 40, "b" * 40, False, [], [])
@@ -230,3 +232,21 @@ def test_non_ascii_title_survives_a_non_utf8_stdout(repo, monkeypatch):
     monkeypatch.setattr(sys, "stdout", stream)
     assert main(["findings", "--repo", str(repo)]) == 0
     assert "lines 11–11".encode() in raw.getvalue()
+
+
+def test_commands_from_a_subdirectory_use_the_repo_toplevel(repo, capsys, monkeypatch):
+    monkeypatch.chdir(repo / "pkg")
+    assert main(["findings"]) == 0
+    assert "CM-CPLX-00000001" in capsys.readouterr().out
+
+
+def test_commands_outside_a_git_repo_exit_2(tmp_path, capsys):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    cases = [
+        (["findings", "--repo", str(plain)], "not a git repository"),
+        (["render", "--repo", str(tmp_path / "missing")], "does not exist"),
+    ]
+    for argv, message in cases:
+        assert main(argv) == 2
+        assert message in capsys.readouterr().err
