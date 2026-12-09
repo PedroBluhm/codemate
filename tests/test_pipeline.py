@@ -24,8 +24,10 @@ from tests.helpers import FakeExecutor, new_run_in
 
 ROOT = ProjectRoot("", "typescript", "vitest")
 A, B, C = "test/a.test.ts", "test/b.test.ts", "test/c.test.ts"
-# Each line of src/a.ts is covered by its own test file: three lines, three batches.
-TEST_MAP = {"src/a.ts": {1: [A], 2: [B], 3: [C]}}
+# Lines 1, 3 and 5 of src/a.ts are covered, each by its own test file; 2 and 4 are uncovered and split
+# them: three runs, three batches.
+TEST_MAP = {"src/a.ts": {1: [A], 3: [B], 5: [C]}}
+COVERAGE = {"src/a.ts": {1: 1, 2: 0, 3: 1, 4: 0, 5: 1}}
 TOOL = MutatorTool(("node", "stryker.js"), "10.1.1", "codemate")
 WAIT_S = 10
 
@@ -99,7 +101,7 @@ def fake(monkeypatch) -> FakeMutator:
 
 
 def _ctx(tmp_path, jobs=8, changed=None, mode="changed", parallel=True) -> PhaseContext:
-    lines = {"src/a.ts": {1, 2, 3}} if changed is None else changed
+    lines = {"src/a.ts": {1, 2, 3, 4, 5}} if changed is None else changed
     changes = ChangeSet(mode, "main", "b", "h", False, sorted(lines), lines)
     config = load_config(tmp_path, {}, {})
     config.mutation.parallel = parallel
@@ -107,8 +109,12 @@ def _ctx(tmp_path, jobs=8, changed=None, mode="changed", parallel=True) -> Phase
 
 
 def _coverage(status="ran", reason=None, test_map=None, test_files=(A, B, C)) -> CoverageResult:
+    """The coverage run's result; a given ``test_map`` gets a hit count of 1 on each of its lines."""
     ps = PhaseStatus(4, "", "coverage", status, reason, language="typescript")
-    return CoverageResult(ps, {}, TEST_MAP if test_map is None else test_map, list(test_files))
+    if test_map is None:
+        return CoverageResult(ps, COVERAGE, TEST_MAP, list(test_files))
+    hits = {f: {n: 1 for n in lines} for f, lines in test_map.items()}
+    return CoverageResult(ps, hits, test_map, list(test_files))
 
 
 def _run(ctx, files=("src/a.ts",), coverage=None, gaps=()):
@@ -149,11 +155,19 @@ def test_no_covered_changed_lines_skips_before_setup(tmp_path, fake, mode, expec
     assert ctx.executor.calls == []
 
 
-def test_all_mode_mutates_every_covered_line_of_the_root_files(tmp_path, fake):
+def test_all_mode_mutates_the_runs_of_every_line_of_the_root_files(tmp_path, fake):
+    (tmp_path / "src").mkdir()
+    # Line 6 (the closing brace) has no coverage entry: it joins line 5's run.
+    (tmp_path / "src" / "a.ts").write_bytes(b"a;\nb;\nc;\r\nd;\ne(() => {\n});\n")
     _run(_ctx(tmp_path, changed={}, mode="all"))
     assert sorted((r.file, r.start, r.end) for b in fake.batches for r in b.ranges) == [
-        ("src/a.ts", 1, 1), ("src/a.ts", 2, 2), ("src/a.ts", 3, 3),
+        ("src/a.ts", 1, 1), ("src/a.ts", 3, 3), ("src/a.ts", 5, 6),
     ]
+
+
+def test_all_mode_skips_a_covered_file_it_cannot_read(tmp_path, fake):
+    [out] = _run(_ctx(tmp_path, changed={}, mode="all"))  # src/a.ts is in the coverage map, not on disk
+    assert _state(out) == ("skipped", "no covered lines to mutate")
 
 
 def test_test_files_are_never_mutated(tmp_path, fake):
@@ -234,7 +248,7 @@ def test_all_batches_failed(tmp_path, fake):
     release = threading.Event()
     fake.results = {1: BatchResult([], None, "boom"), 2: BatchResult([], None, "bang")}
     fake.waits = {1: release}
-    outcomes = run_mutation(_ctx(tmp_path, changed={"src/a.ts": {1, 2}}), RootFiles(ROOT, ["src/a.ts"]),
+    outcomes = run_mutation(_ctx(tmp_path, changed={"src/a.ts": {1, 3}}), RootFiles(ROOT, ["src/a.ts"]),
                             _coverage(), [])
     first, second = next(outcomes), next(outcomes)
     release.set()
@@ -251,7 +265,7 @@ def test_all_batches_failed(tmp_path, fake):
 
 def test_a_batch_exception_counts_as_failed(tmp_path, fake):
     fake.results = {1: RuntimeError("x"), 2: survivor_batch(2)}
-    outcomes = _run(_ctx(tmp_path, changed={"src/a.ts": {1, 2}}))
+    outcomes = _run(_ctx(tmp_path, changed={"src/a.ts": {1, 3}}))
     final = outcomes[-1].status
     assert final.status == "ran"
     assert "batch 1: RuntimeError: x" in final.reason

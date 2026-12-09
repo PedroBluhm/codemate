@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from pathlib import Path
 
 from codemate.adapters import ADAPTERS
 from codemate.adapters.mutation import (
@@ -26,14 +27,28 @@ from codemate.phases.base import PhaseContext, PhaseOutcome
 from codemate.scope.roots import RootFiles
 
 
+def _line_count(path: Path) -> int:
+    """The number of lines in ``path`` (``\\n``, ``\\r\\n`` or ``\\r`` ends one); 0 when it cannot be read."""
+    try:
+        return len(path.read_bytes().splitlines())
+    except OSError:
+        return 0
+
+
 def _lines_to_mutate(ctx: PhaseContext, rf: RootFiles, coverage: CoverageResult) -> dict[str, set[int]]:
-    """Changed lines (or, in all mode, covered lines) of the root's source files; test files never."""
+    """The changed lines (in all mode, every line) of the root's source files; test files never.
+
+    Batch planning keeps only the runs of these lines that coverage reached, so in all mode a file
+    the coverage run never loaded is not even read.
+    """
     adapter = ADAPTERS[rf.root.language]
     tests = set(coverage.test_files)
     sources = [f for f in rf.files if not adapter.is_test_file(f) and f not in tests]
     if ctx.changes.mode == "changed":
         return {f: set(ctx.changes.changed_lines.get(f, set())) for f in sources}
-    return {f: set(coverage.test_map.get(f, {})) for f in sources}
+    return {
+        f: set(range(1, _line_count(Path(ctx.repo) / f) + 1)) for f in sources if coverage.coverage.get(f)
+    }
 
 
 def _run_one(
@@ -77,7 +92,7 @@ def run_mutation(
         return
 
     slots, concurrency = parallelism(ctx.jobs, ctx.config.mutation.parallel)
-    batches = plan_batches(_lines_to_mutate(ctx, rf, coverage), coverage.test_map, 2 * slots)
+    batches = plan_batches(_lines_to_mutate(ctx, rf, coverage), coverage.test_map, coverage.coverage, 2 * slots)
     if not batches:
         what = "covered changed lines" if ctx.changes.mode == "changed" else "covered lines"
         yield outcome("skipped", f"no {what} to mutate")

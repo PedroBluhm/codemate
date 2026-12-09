@@ -1,42 +1,65 @@
-"""Group the lines to mutate into batches by the test files that cover them."""
+"""Plan one root's mutation batches: runs of lines to mutate, grouped by the test files that cover them.
+
+A *run* is a maximal stretch of consecutive lines to mutate with no uncovered line (0 hits) and at
+least one covered line (hits > 0). A line with no coverage entry at all (a ``}``, a blank, a comment, a
+continuation line) stays inside its run: the mutation tool creates only the mutants whose whole location
+lies inside one range, so a range that broke at such a line would drop every multi-line mutant.
+"""
 
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterator, Mapping
 
 from codemate.adapters.mutation import Batch, LineRange
+from codemate.coverage.lcov import CoverageMap, LineHits
 from codemate.coverage.runner import TestMap
 
-# One group: the covering test files shared by its lines, and those (file, line) pairs.
-_Group = tuple[tuple[str, ...], list[tuple[str, int]]]
+# One group: the covering test files shared by its runs, and those runs.
+_Group = tuple[tuple[str, ...], list[LineRange]]
 
 
-def _group_by_tests(lines: Mapping[str, set[int]], test_map: TestMap) -> list[_Group]:
-    groups: dict[tuple[str, ...], list[tuple[str, int]]] = {}
+def _stretches(wanted: set[int], hits: LineHits) -> Iterator[list[int]]:
+    """Maximal stretches of consecutive ``wanted`` lines without an uncovered line."""
+    stretch: list[int] = []
+    for line in sorted(wanted):
+        uncovered = hits.get(line) == 0
+        if stretch and (uncovered or line != stretch[-1] + 1):
+            yield stretch
+            stretch = []
+        if not uncovered:
+            stretch.append(line)
+    if stretch:
+        yield stretch
+
+
+def _group_runs(lines: Mapping[str, set[int]], test_map: TestMap, coverage: CoverageMap) -> list[_Group]:
+    groups: dict[tuple[str, ...], list[LineRange]] = {}
     for file, wanted in lines.items():
-        covered = test_map.get(file)
-        if not covered:
-            continue
-        for line in wanted:
-            tests = covered.get(line)
+        hits, covering = coverage.get(file, {}), test_map.get(file, {})
+        for stretch in _stretches(wanted, hits):
+            # The union of its covered lines' test files; none means no covered line: not a run.
+            tests = sorted({t for n in stretch if hits.get(n, 0) > 0 for t in covering.get(n, ())})
             if tests:
-                groups.setdefault(tuple(tests), []).append((file, line))
+                groups.setdefault(tuple(tests), []).append(LineRange(file, stretch[0], stretch[-1]))
     return sorted(groups.items(), key=lambda item: item[0])
+
+
+def _size(group: _Group) -> int:
+    return sum(r.end - r.start + 1 for r in group[1])
 
 
 def _chunk(groups: list[_Group], max_batches: int) -> list[list[_Group]]:
     limit = max(1, max_batches)
     if len(groups) <= limit:
         return [[group] for group in groups]
-    total = sum(len(group[1]) for group in groups)
-    target = math.ceil(total / limit)
+    target = math.ceil(sum(_size(group) for group in groups) / limit)
     chunks: list[list[_Group]] = []
     current: list[_Group] = []
     size = 0
     for group in groups:
         current.append(group)
-        size += len(group[1])
+        size += _size(group)
         if size >= target and len(chunks) < limit - 1:
             chunks.append(current)
             current, size = [], 0
@@ -45,22 +68,18 @@ def _chunk(groups: list[_Group], max_batches: int) -> list[list[_Group]]:
     return chunks
 
 
-def _ranges(points: Iterable[tuple[str, int]]) -> tuple[LineRange, ...]:
-    ranges: list[LineRange] = []
-    for file, line in sorted(points):
-        last = ranges[-1] if ranges else None
-        if last and last.file == file and line == last.end + 1:
-            ranges[-1] = LineRange(file, last.start, line)
-        else:
-            ranges.append(LineRange(file, line, line))
-    return tuple(ranges)
+def plan_batches(
+    lines: Mapping[str, set[int]], test_map: TestMap, coverage: CoverageMap, max_batches: int
+) -> list[Batch]:
+    """At most ``max_batches`` batches over the runs of ``lines``; each runs only its covering test files.
 
-
-def plan_batches(lines: Mapping[str, set[int]], test_map: TestMap, max_batches: int) -> list[Batch]:
-    chunks = _chunk(_group_by_tests(lines, test_map), max_batches)
+    Runs never touch (an uncovered or unwanted line separates two runs of a file), so a batch's
+    ranges are its runs, sorted.
+    """
+    chunks = _chunk(_group_runs(lines, test_map, coverage), max_batches)
     planned = [
         (
-            _ranges(point for _, points in chunk for point in points),
+            tuple(sorted((r for _, runs in chunk for r in runs), key=lambda r: (r.file, r.start))),
             tuple(sorted({test for tests, _ in chunk for test in tests})),
         )
         for chunk in chunks
