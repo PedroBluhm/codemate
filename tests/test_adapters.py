@@ -21,7 +21,7 @@ def test_vitest_coverage_command_shape(tmp_path):
         tmp_path, ProjectRoot("", "typescript", "vitest"), "src/a.test.ts", tmp_path / "o", None
     )
     assert cmd == [
-        "npx", "vitest", "run", "src/a.test.ts", "--coverage.enabled", "--coverage.reporter=lcov",
+        "npx", "vitest", "run", "src/a.test.ts", "--coverage.enabled", "--coverage.reporter=lcovonly",
         f"--coverage.reportsDirectory={tmp_path / 'o'}",
     ]
 
@@ -30,7 +30,7 @@ def test_jest_node_and_pytest_command_shapes(tmp_path):
     out = tmp_path / "o"
     ts = ADAPTERS["typescript"]
     assert ts.coverage_command(tmp_path, ProjectRoot("", "typescript", "jest"), "a.test.ts", out, None) == [
-        "npx", "jest", "--runTestsByPath", "a.test.ts", "--coverage", "--coverageReporters=lcov",
+        "npx", "jest", "--runTestsByPath", "a.test.ts", "--coverage", "--coverageReporters=lcovonly",
         f"--coverageDirectory={out}",
     ]
     assert ts.coverage_command(tmp_path, ProjectRoot("", "typescript", "node"), "a.test.js", out, None) == [
@@ -55,7 +55,7 @@ def test_command_override_replaces_leading_tokens(tmp_path):
     )
     assert cmd[:5] == ["pnpm", "exec", "vitest", "run", "a.test.ts"]
     assert cmd[5:] == [
-        "--coverage.enabled", "--coverage.reporter=lcov", f"--coverage.reportsDirectory={out}"
+        "--coverage.enabled", "--coverage.reporter=lcovonly", f"--coverage.reportsDirectory={out}"
     ]
     py = ADAPTERS["python"].coverage_command(
         tmp_path, ProjectRoot("", "python", "pytest"), "t.py", out, TestOverride(command="uv run pytest")

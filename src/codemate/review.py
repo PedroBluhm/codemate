@@ -124,7 +124,8 @@ def _coverage_and_mutation(ctx: PhaseContext, rf: RootFiles) -> Iterator[PhaseOu
     result = run_coverage(ctx, root)
     findings = []
     if result.status.status == "ran":
-        source = [f for f in rf.files if not adapter.is_test_file(f)]
+        tests = set(result.test_files)  # with any file only the [tests] override names
+        source = [f for f in rf.files if not adapter.is_test_file(f) and f not in tests]
         functions: dict[str, list[FunctionMetrics]] = {}
         if ctx.changes.mode == "all":
             functions = analyze_functions(ctx.repo, source)

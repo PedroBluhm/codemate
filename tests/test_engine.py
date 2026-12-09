@@ -102,6 +102,21 @@ def test_engine_command_runs_a_prepared_run_to_the_end(tmp_path):
     assert (run.dir / "report.md").is_file()
 
 
+def test_the_engine_beats_before_it_loads_the_run(tmp_path, monkeypatch):
+    repo = make_fixture_repo("py-pytest", tmp_path)
+    run = prepare_review(repo, ReviewOptions(phases={0})).run
+    run.write_heartbeat(0.0)  # prepare's heartbeat gone stale: a slow engine start would read stopped
+    real, seen = review_module.load_prepared, []
+
+    def load(repo, run_id):
+        seen.append(run_state(run, time.time()))
+        return real(repo, run_id)
+
+    monkeypatch.setattr("codemate.cli.load_prepared", load)
+    assert main(["_engine", "--repo", str(repo), "--run", run.dir.name]) == 0
+    assert seen == ["running"]
+
+
 def test_engine_command_with_an_unknown_run_exits_2(tmp_path, capsys):
     repo = make_fixture_repo("py-pytest", tmp_path)
     assert main(["_engine", "--repo", str(repo), "--run", "nope"]) == 2

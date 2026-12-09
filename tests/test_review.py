@@ -355,6 +355,31 @@ def _vitest_covers_b() -> FakeExecutor:
     return FakeExecutor([(lambda cmd: "vitest" in cmd, vitest_run)])
 
 
+def test_a_test_file_only_the_tests_override_names_gets_no_coverage_finding(tmp_path):
+    check = "checks/b.check.ts"  # not a test file by the runner's own globs
+    base = {
+        "package.json": json.dumps({"devDependencies": {"vitest": "1"}}),
+        "codemate.toml": '[tests]\n"." = { files = ["checks/*.check.ts"] }\n',
+        "b.ts": _B_TS,
+        check: "import { f } from '../b';\nexport {};\n",
+    }
+    head = {"b.ts": _B_TS.replace("x + 1", "x + 2"), check: "import { f } from '../b';\nf(1);\nexport {};\n"}
+    repo = make_repo(tmp_path, base, head)
+
+    def vitest_run(cmd, cwd):
+        out = Path(next(a for a in cmd if a.startswith("--coverage.reportsDirectory=")).split("=", 1)[1])
+        out.mkdir(parents=True, exist_ok=True)
+        records = [("b.ts", {1: 1, 2: 1, 3: 1}), (check, {1: 1, 2: 0, 3: 1})]  # line 2 of the check: uncovered
+        text = "".join(f"SF:{f}\n" + "".join(f"DA:{n},{c}\n" for n, c in h.items()) + "end_of_record\n"
+                       for f, h in records)
+        (out / "lcov.info").write_text(text, encoding="utf-8")
+        return CompletedCommand(0, "", "", 0.0)
+
+    h = review(repo, ReviewOptions(phases={4}), executor=FakeExecutor([(lambda cmd: "vitest" in cmd, vitest_run)]))
+    assert _statuses(h)[(4, "coverage")].status == "ran"
+    assert [f.location.file for f in h.read_findings() if f.rule == "CM-COV"] == []
+
+
 def _b_mutant(id: str, status: MutantStatus, mutator: str = "ArithmeticOperator", original: str = "x + 2") -> Mutant:
     string_literal = mutator == "StringLiteral"  # what the Stryker adapter flags
     return Mutant(id, "b.ts", 2, 10, 2, 15, mutator, original, "x - 2", status, (), (), string_literal=string_literal)

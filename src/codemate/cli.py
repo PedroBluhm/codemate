@@ -167,6 +167,8 @@ def _run_review(args: argparse.Namespace) -> int:
 def _cmd_engine(args: argparse.Namespace) -> int:
     """The background half of ``review --detach``: run a prepared run's phases to the end."""
     try:
+        # Beat first: loading the run (config, roots) can take long enough for prepare's beat to go stale.
+        RunStore(args.repo).resolve(args.run).write_heartbeat(time.time())
         prepared = load_prepared(args.repo, args.run)
     except RunNotFound:
         raise CommandError(f"no run found: {args.run}") from None
