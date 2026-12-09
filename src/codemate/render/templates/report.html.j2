@@ -53,7 +53,7 @@ code { background: var(--card); padding: .05rem .3rem; border-radius: 4px; }
 </table>
 
 <h2>Summary</h2>
-<p>{{ v.reviewed }} of {{ v.reviewable }} findings reviewed by AI. Dismissed as noise: {{ v.dismissed_count }}.</p>
+<p>{{ v.reviewed }} of {{ v.reviewable }} findings reviewed by AI. Dismissed as noise: {{ v.dismissed_count }}.{% if v.engine_dismissed %} Dismissed by the engine: {{ v.engine_dismissed | sum(attribute="count") }}.{% endif %}</p>
 <table>
 <tr><th>Phase</th><th>High</th><th>Medium</th><th>Low</th><th>Total</th></tr>
 {% for r in v.rows %}
@@ -94,6 +94,17 @@ code { background: var(--card); padding: .05rem .3rem; border-radius: 4px; }
 </ul>
 {% else %}
 <p>None.</p>
+{% endif %}
+{% if v.engine_dismissed %}
+<h3>Dismissed by the engine</h3>
+{% for g in v.engine_dismissed %}
+<p><strong>{{ g.label }}</strong> ({{ g.rule }}) — {{ g.count }}</p>
+<ul>
+{% for item in g.items %}
+<li>{{ item }}</li>
+{% endfor %}
+</ul>
+{% endfor %}
 {% endif %}
 
 <h2>Skipped phases</h2>

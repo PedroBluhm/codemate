@@ -25,7 +25,7 @@
 
 ## Summary
 
-{{ v.reviewed }} of {{ v.reviewable }} findings reviewed by AI. Dismissed as noise: {{ v.dismissed_count }}.
+{{ v.reviewed }} of {{ v.reviewable }} findings reviewed by AI. Dismissed as noise: {{ v.dismissed_count }}.{{ " Dismissed by the engine: " ~ (v.engine_dismissed | sum(attribute="count")) ~ "." if v.engine_dismissed else "" }}
 
 | Phase | High | Medium | Low | Total |
 |---|---|---|---|---|
@@ -65,6 +65,18 @@ None.
 None.
 {% endfor %}
 
+{% if v.engine_dismissed %}
+### Dismissed by the engine
+
+{% for g in v.engine_dismissed %}
+**{{ g.label }}** ({{ g.rule }}) — {{ g.count }}
+
+{% for item in g.items %}
+- {{ item }}
+{% endfor %}
+
+{% endfor %}
+{% endif %}
 ## Skipped phases
 
 {% for p in v.skipped %}

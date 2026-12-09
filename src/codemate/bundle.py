@@ -9,6 +9,7 @@ from codemate.scope.git import ChangeSet
 from codemate.store import RunHandle
 
 CONTEXT_LINES = 10
+_MAX_TESTS_SHOWN = 5
 
 
 class UnknownFinding(Exception):
@@ -61,8 +62,28 @@ def context_bundle(handle: RunHandle, repo: Path, finding_id: str) -> str:
     if isinstance(other, dict):
         loc = Location(other["file"], other["start_line"], other["end_line"])
         out += ["", f"other location: {_location_text(loc)}", "", code(loc)]
+    mutants = finding.evidence.details.get("mutants") if finding.rule in ("CM-MUT", "CM-COV") else None
+    if mutants:
+        out += ["", "mutants:", *_mutant_lines(mutants)]
     out += ["", "evidence:", _indent(json.dumps(finding.evidence.details, indent=2, ensure_ascii=False))]
     return "\n".join(out)
+
+
+def _mutant_lines(mutants: list[dict]) -> list[str]:
+    out = []
+    for m in mutants:
+        names = m.get("covered_by", [])
+        n = len(names)
+        out.append(
+            f"  #{m['id']} {m['mutator']} at {m['line']}:{m['column']}, "
+            f"covered by {n} test{'' if n == 1 else 's'}"
+        )
+        out += [f"      - {line}" for line in m["original"].splitlines() or [""]]
+        out += [f"      + {line}" for line in m["replacement"].splitlines() or [""]]
+        if names:
+            more = f" (+{n - _MAX_TESTS_SHOWN} more)" if n > _MAX_TESTS_SHOWN else ""
+            out.append(f"      tests: {'; '.join(names[:_MAX_TESTS_SHOWN])}{more}")
+    return out
 
 
 def _indent(text: str) -> str:

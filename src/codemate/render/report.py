@@ -11,6 +11,7 @@ from codemate.model import (
     PHASE_TITLES,
     RULES,
     Annotation,
+    Dismissed,
     Finding,
     Location,
     PhaseStatus,
@@ -92,6 +93,14 @@ class WorstFile:
 
 
 @dataclass(frozen=True)
+class DismissedGroup:
+    rule: str
+    label: str
+    count: int
+    items: list[str]
+
+
+@dataclass(frozen=True)
 class ReportView:
     repo: str
     run_id: str
@@ -111,6 +120,15 @@ class ReportView:
     sections: list[PhaseSection]
     dismissed: list[Entry]
     skipped: list[PhaseRow] = field(default_factory=list)
+    engine_dismissed: list[DismissedGroup] = field(default_factory=list)
+
+
+def _covering_tests(mutants: list[dict]) -> int:
+    return len({name for m in mutants for name in m.get("covered_by", [])})
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
 def evidence_line(f: Finding) -> str:
@@ -125,7 +143,18 @@ def evidence_line(f: Finding) -> str:
             f"jscpd: {d['lines']} lines duplicated with "
             f"{o['file']}:{o['start_line']}-{o['end_line']}"
         )
+    if f.rule == "CM-MUT" and d.get("mutants"):
+        mutants = d["mutants"]
+        tests = _plural(_covering_tests(mutants), "covering test")
+        if len(mutants) == 1:
+            return f"{f.evidence.tool} mutant #{mutants[0]['id']} — {tests}, 0 killed it"
+        ids = ", ".join(f"#{m['id']}" for m in mutants)
+        return f"{f.evidence.tool} mutants {ids} — {tests}, 0 killed them"
     if f.rule == "CM-COV":
+        if "mutants" in d:
+            a, b = d["lines"]
+            k = _plural(len(d["mutants"]), "mutant")
+            return f"{f.evidence.tool}: {k} no test reaches (lines {a}–{b})"
         if "lines" in d and d.get("loaded") is False:
             return "coverage: no test loads this file"
         if "lines" in d:
@@ -153,12 +182,15 @@ def _entry(f: Finding, a: Annotation | None) -> Entry:
     else:
         why = fix = NOT_REVIEWED
     spec = RULES.get(f.rule)
+    phase = f.phase
+    if f.rule == "CM-MUT" and a is not None and a.verdict == "relevant":
+        phase = 2
     return Entry(
         id=f.id,
         rule=f.rule,
         label=spec.label if spec else f.rule,
-        phase=f.phase,
-        phase_title=PHASE_TITLES.get(f.phase, ""),
+        phase=phase,
+        phase_title=PHASE_TITLES.get(phase, ""),
         severity=severity,
         location=location,
         what=f.title,
@@ -198,15 +230,25 @@ def _section(phase: int, pairs: list[tuple[Finding, Entry]], mode: str, ran: boo
     return PhaseSection(phase, PHASE_TITLES[phase], len(pairs), groups, note)
 
 
-def _root_label(root: dict) -> str:
+def root_label(root: dict) -> str:
     path = root.get("path") or "."
     language = root.get("language")
     return f"{path} ({language})" if language else path
 
 
 def _phase_row(p: PhaseStatus) -> PhaseRow:
-    root = _root_label({"path": p.root, "language": p.language})
-    return PhaseRow(p.phase, PHASE_TITLES.get(p.phase, ""), root, p.tool, p.status, p.reason or "")
+    root = root_label({"path": p.root, "language": p.language})
+    return PhaseRow(p.phase, PHASE_TITLES.get(p.phase, ""), root, p.tool, p.status, " ".join((p.reason or "").split()))
+
+
+def _engine_dismissed(items: list[Dismissed]) -> list[DismissedGroup]:
+    groups = []
+    for rule in sorted({d.rule for d in items}):
+        chosen = sorted((d for d in items if d.rule == rule), key=lambda d: (d.file, d.line))
+        spec = RULES.get(rule)
+        lines = [f"`{d.file}:{d.line}` — {d.detail} ({d.reason})" for d in chosen]
+        groups.append(DismissedGroup(rule, spec.label if spec else rule, len(chosen), lines))
+    return groups
 
 
 def build_view(handle: RunHandle) -> ReportView:
@@ -251,6 +293,7 @@ def build_view(handle: RunHandle) -> ReportView:
     ]
     skipped = [_phase_row(p) for p in info.phases if p.status in ("skipped", "failed")]
     dismissed = [e for _, e in sorted(dismissed_pairs, key=_order)]
+    engine_dismissed = _engine_dismissed(handle.read_dismissed())
     return ReportView(
         repo=handle.dir.resolve().parents[2].name,
         run_id=info.id,
@@ -259,7 +302,7 @@ def build_view(handle: RunHandle) -> ReportView:
         base_sha=info.base_sha,
         head_sha=info.head_sha,
         dirty=info.dirty,
-        roots=[_root_label(r) for r in info.roots],
+        roots=[root_label(r) for r in info.roots],
         phases=[_phase_row(p) for p in info.phases],
         rows=rows,
         totals=totals,
@@ -270,6 +313,7 @@ def build_view(handle: RunHandle) -> ReportView:
         sections=sections,
         dismissed=dismissed,
         skipped=skipped,
+        engine_dismissed=engine_dismissed,
     )
 
 

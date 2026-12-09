@@ -28,7 +28,7 @@ from codemate.model import (
     sort_key,
 )
 from codemate.render import render_reports
-from codemate.render.report import _root_label
+from codemate.render.report import root_label
 from codemate.review import (
     ReviewOptions,
     abandon_run,
@@ -255,7 +255,7 @@ def _cmd_findings(args: argparse.Namespace) -> int:
 
 
 def _status_line(p: PhaseStatus) -> str:
-    root = "-" if p.root is None else _root_label({"path": p.root, "language": p.language})
+    root = "-" if p.root is None else root_label({"path": p.root, "language": p.language})
     line = f"{p.phase}  {root}  {p.tool}  {p.status}"
     if p.batches is not None:
         line += f"  batches {p.batches.get('done', 0)}/{p.batches.get('total', 0)}"

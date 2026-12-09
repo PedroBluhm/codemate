@@ -432,3 +432,24 @@ def test_wait_seconds_rejects_a_non_number(repo, text):
     with pytest.raises(SystemExit) as exc:
         main(["findings", "--repo", str(repo), "--pending", "--wait", text])
     assert exc.value.code == 2
+
+
+def test_show_prints_mutant_diffs(repo, capsys):
+    handle = RunStore(repo).resolve("latest")
+    mutant = {
+        "id": 8, "mutator": "LogicalOperator", "line": 14, "column": 7, "end_line": 14,
+        "original": 'kind === "wholesale" && total > 1000',
+        "replacement": 'kind === "wholesale" || total > 1000',
+        "status": "Survived", "covered_by": ["billing > classifies retail and wholesale"],
+        "static": False,
+    }
+    handle.append_findings([Finding(
+        "CM-MUT-00000009", 1, "CM-MUT", Severity.MEDIUM, "python", Location("pkg/a.py", 14, 14),
+        Scope.CHANGED_LINES, "Surviving mutant", "m", Evidence("stryker", None, {"mutants": [mutant]}),
+    )])
+    _, out, _ = _run(repo, capsys, "show", "CM-MUT-00000009")
+    assert "mutants:\n  #8 LogicalOperator at 14:7, covered by 1 test\n" in out
+    assert '      - kind === "wholesale" && total > 1000\n' in out
+    assert '      + kind === "wholesale" || total > 1000\n' in out
+    assert "      tests: billing > classifies retail and wholesale\n" in out
+    assert out.index("mutants:") < out.index("evidence:")

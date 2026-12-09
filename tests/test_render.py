@@ -7,6 +7,7 @@ import pytest
 
 from codemate.model import (
     Annotation,
+    Dismissed,
     Evidence,
     Finding,
     Location,
@@ -16,6 +17,7 @@ from codemate.model import (
     Severity,
 )
 from codemate.render import build_view, evidence_line, render_reports
+from codemate.render.report import DismissedGroup
 from codemate.store import RunStore
 
 GOLDEN = Path(__file__).parent / "golden" / "report.md"
@@ -213,3 +215,96 @@ def test_evidence_line_coverage_variants():
                    "t", "coverage", {"pct": 40.0, "function": "f"})
     assert evidence_line(unloaded) == "coverage: no test loads this file"
     assert evidence_line(pct) == "coverage: 40% of lines in f run by tests"
+
+
+def _mutant(id, covered_by=(), line=14):
+    return {
+        "id": id, "mutator": "LogicalOperator", "line": line, "column": 7, "end_line": line,
+        "original": "a && b", "replacement": "a || b", "status": "Survived",
+        "covered_by": list(covered_by), "static": False,
+    }
+
+
+def _mut_finding(id, mutants, rule="CM-MUT", phase=1, details=None):
+    return _finding(
+        id, phase, rule, Severity.MEDIUM, "billing/rules.py", 14, Scope.CHANGED_LINES,
+        "Surviving mutant", "stryker", details if details is not None else {"mutants": mutants},
+    )
+
+
+def _mut_run(tmp_path, finding, annotation=None):
+    info = RunInfo("r", "ended", "changed", "main", "a", "b", False, [],
+                   [PhaseStatus(1, "", "stryker", "ran")])
+    handle = RunStore(tmp_path / "repo").create_run(info)
+    handle.append_findings([finding])
+    if annotation:
+        handle.append_annotation(annotation)
+    return handle
+
+
+def test_evidence_line_one_mutant():
+    f = _mut_finding("CM-MUT-1", [_mutant(8, ["t1"])])
+    assert evidence_line(f) == "stryker mutant #8 — 1 covering test, 0 killed it"
+
+
+def test_evidence_line_several_mutants():
+    f = _mut_finding("CM-MUT-2", [_mutant(8, ["t1", "t2"]), _mutant(9, ["t2"])])
+    assert evidence_line(f) == "stryker mutants #8, #9 — 2 covering tests, 0 killed them"
+
+
+def test_evidence_line_partial_coverage():
+    f = _mut_finding(
+        "CM-COV-3", [], rule="CM-COV", phase=4,
+        details={"lines": [17, 19], "mutants": [_mutant(1), _mutant(2)], "partial": True},
+    )
+    assert evidence_line(f) == "stryker: 2 mutants no test reaches (lines 17–19)"
+
+
+def test_a_relevant_mutant_renders_under_phase_2(tmp_path):
+    f = _mut_finding("CM-MUT-4", [_mutant(8, ["t1"])])
+    view = build_view(_mut_run(tmp_path, f, Annotation(f.id, "relevant", "Real gap.", "Add a test.")))
+    sections = {s.phase: s for s in view.sections}
+    assert sections[2].count == 1 and sections[1].count == 0
+    entry = sections[2].groups[0].entries[0]
+    assert entry.phase_title == "Relevant mutants"
+    assert next(r for r in view.rows if r.phase == 2).total == 1
+
+
+def test_an_unreviewed_mutant_stays_under_phase_1(tmp_path):
+    f = _mut_finding("CM-MUT-5", [_mutant(8, ["t1"])])
+    view = build_view(_mut_run(tmp_path, f))
+    sections = {s.phase: s for s in view.sections}
+    assert sections[1].count == 1 and sections[2].count == 0
+
+
+def test_engine_dismissed_listed_by_rule(tmp_path):
+    handle = _mut_run(tmp_path, _mut_finding("CM-MUT-6", [_mutant(8)]))
+    handle.append_dismissed([
+        Dismissed("CM-MUT", "b.tsx", 9, "class string", '`"x"` → `""`', "stryker"),
+        Dismissed("CM-MUT", "a.tsx", 4, "class string", '`"h-4"` → `""`', "stryker"),
+    ])
+    view = build_view(handle)
+    assert view.engine_dismissed == [DismissedGroup(
+        "CM-MUT", "Surviving mutant", 2,
+        ['`a.tsx:4` — `"h-4"` → `""` (class string)', '`b.tsx:9` — `"x"` → `""` (class string)'],
+    )]
+    md, html = render_reports(handle)
+    text = md.read_text(encoding="utf-8")
+    assert "### Dismissed by the engine" in text and "Dismissed by the engine: 2." in text
+    assert "Dismissed by the engine</h3>" in html.read_text(encoding="utf-8")
+
+
+def test_reason_newlines_do_not_break_the_phases_table(tmp_path):
+    info = RunInfo("r", "ended", "changed", "main", "a", "b", False, [],
+                   [PhaseStatus(0, "", "lizard", "ran", "a\nb")])
+    md, _ = render_reports(RunStore(tmp_path / "repo").create_run(info))
+    assert "| a b |" in md.read_text(encoding="utf-8")
+
+
+def test_html_is_still_self_contained_with_mutants(tmp_path):
+    handle = _mut_run(tmp_path, _mut_finding("CM-MUT-7", [_mutant(8, ["t<1>"])]))
+    handle.append_dismissed([Dismissed("CM-MUT", "a.tsx", 4, "class <b>", "d", "stryker")])
+    _, html = render_reports(handle)
+    text = html.read_text(encoding="utf-8")
+    assert "<link" not in text and 'src="http' not in text and 'href="http' not in text
+    assert "class &lt;b&gt;" in text
