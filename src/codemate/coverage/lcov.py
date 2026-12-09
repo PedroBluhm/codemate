@@ -9,7 +9,7 @@ LineHits = dict[int, int]
 CoverageMap = dict[str, LineHits]
 
 
-def _repo_relative(sf: str, repo: Path, cwd: Path) -> str | None:
+def repo_relative(sf: str, repo: Path, cwd: Path) -> str | None:
     path = Path(sf)
     if not path.is_absolute():
         path = Path(cwd) / path
@@ -40,7 +40,7 @@ def parse_lcov(text: str, repo: Path, cwd: Path) -> CoverageMap:
     for raw in text.splitlines():
         line = raw.strip()
         if line.startswith("SF:"):
-            rel = _repo_relative(line[3:].strip(), repo, cwd)
+            rel = repo_relative(line[3:].strip(), repo, cwd)
             current = None if rel is None else result.setdefault(rel, {})
         elif line == "end_of_record":
             current = None

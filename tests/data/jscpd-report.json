@@ -1,0 +1,165 @@
+{
+  "statistics": {
+    "detectionDate": "2026-12-09T02:59:48.302Z",
+    "formats": {
+      "typescript": {
+        "sources": {
+          "test/billing.test.ts": {
+            "lines": 25,
+            "tokens": 288,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "src/report.ts": {
+            "lines": 25,
+            "tokens": 295,
+            "sources": 1,
+            "clones": 1,
+            "duplicatedLines": 18,
+            "duplicatedTokens": 250,
+            "percentage": 72,
+            "percentageTokens": 84.75,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          },
+          "src/billing.ts": {
+            "lines": 75,
+            "tokens": 769,
+            "sources": 1,
+            "clones": 1,
+            "duplicatedLines": 18,
+            "duplicatedTokens": 250,
+            "percentage": 24,
+            "percentageTokens": 32.51,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          }
+        },
+        "total": {
+          "lines": 125,
+          "tokens": 1352,
+          "sources": 3,
+          "clones": 1,
+          "duplicatedLines": 18,
+          "duplicatedTokens": 250,
+          "percentage": 14.4,
+          "percentageTokens": 18.49,
+          "newDuplicatedLines": 0,
+          "newClones": 0
+        }
+      },
+      "json": {
+        "sources": {
+          "package.json": {
+            "lines": 17,
+            "tokens": 96,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          }
+        },
+        "total": {
+          "lines": 17,
+          "tokens": 96,
+          "sources": 1,
+          "clones": 0,
+          "duplicatedLines": 0,
+          "duplicatedTokens": 0,
+          "percentage": 0,
+          "percentageTokens": 0,
+          "newDuplicatedLines": 0,
+          "newClones": 0
+        }
+      },
+      "javascript": {
+        "sources": {
+          "eslint.config.mjs": {
+            "lines": 8,
+            "tokens": 65,
+            "sources": 1,
+            "clones": 0,
+            "duplicatedLines": 0,
+            "duplicatedTokens": 0,
+            "percentage": 0,
+            "percentageTokens": 0,
+            "newDuplicatedLines": 0,
+            "newClones": 0
+          }
+        },
+        "total": {
+          "lines": 8,
+          "tokens": 65,
+          "sources": 1,
+          "clones": 0,
+          "duplicatedLines": 0,
+          "duplicatedTokens": 0,
+          "percentage": 0,
+          "percentageTokens": 0,
+          "newDuplicatedLines": 0,
+          "newClones": 0
+        }
+      }
+    },
+    "total": {
+      "lines": 150,
+      "tokens": 1513,
+      "sources": 5,
+      "clones": 1,
+      "duplicatedLines": 18,
+      "duplicatedTokens": 250,
+      "percentage": 12,
+      "percentageTokens": 16.52,
+      "newDuplicatedLines": 0,
+      "newClones": 0
+    }
+  },
+  "duplicates": [
+    {
+      "format": "typescript",
+      "lines": 19,
+      "fragment": "const lines: string[] = [];\n  let total = 0;\n  let count = 0;\n  for (const row of rows) {\n    const name = row.name;\n    const amount = row.amount;\n    let label = name.trim().toUpperCase();\n    if (amount < 0) {\n      label = label + \" (credit)\";\n    }\n    lines.push(label.padEnd(24) + String(amount).padStart(10));\n    total = total + amount;\n    count = count + 1;\n  }\n  lines.push(\"-\".repeat(34));\n  lines.push(\"Total\".padEnd(24) + String(total).padStart(10));\n  lines.push(\"Rows\".padEnd(24) + String(count).padStart(10));\n  return lines.join(\"\\n\");\n}",
+      "tokens": 250,
+      "firstFile": {
+        "name": "src\\billing.ts",
+        "start": 57,
+        "end": 75,
+        "startLoc": {
+          "line": 57,
+          "column": 3,
+          "position": 519
+        },
+        "endLoc": {
+          "line": 75,
+          "column": 2,
+          "position": 769
+        }
+      },
+      "secondFile": {
+        "name": "src\\report.ts",
+        "start": 7,
+        "end": 25,
+        "startLoc": {
+          "line": 7,
+          "column": 3,
+          "position": 45
+        },
+        "endLoc": {
+          "line": 25,
+          "column": 2,
+          "position": 295
+        }
+      }
+    }
+  ]
+}
