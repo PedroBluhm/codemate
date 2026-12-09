@@ -44,7 +44,8 @@ def test_tests_override_files_python_and_root_key(tmp_path):
     (tmp_path / "codemate.toml").write_text(
         '[tests]\n"." = { files = ["tests/**/*.py"], python = ".venv/bin/python" }\n'
     )
-    o = load_config(tmp_path, {}, {}).tests["."]
+    o = load_config(tmp_path, {}, {}).tests[""]
+    assert "." not in load_config(tmp_path, {}, {}).tests
     assert o.files == ["tests/**/*.py"] and o.python == ".venv/bin/python"
     assert o.command is None and o.build is None
 
@@ -133,3 +134,20 @@ def test_cli_overrides_and_none_means_not_given(tmp_path):
 
 def test_returns_config(tmp_path):
     assert isinstance(load_config(tmp_path, {}, {}), Config)
+
+
+def test_tests_root_keys_are_normalized(tmp_path):
+    (tmp_path / "codemate.toml").write_text(
+        "[tests]\n"
+        r"'apps\api' = { command = " + '"a" }\n'
+        '"./web/" = { command = "w" }\n'
+        '"./" = { command = "r" }\n'
+    )
+    t = load_config(tmp_path, {}, {}).tests
+    assert set(t) == {"apps/api", "web", ""}
+
+
+def test_tests_root_keys_colliding_raise(tmp_path):
+    (tmp_path / "codemate.toml").write_text('[tests]\n"" = { command = "a" }\n"." = { command = "b" }\n')
+    with pytest.raises(ConfigError, match="duplicate root"):
+        load_config(tmp_path, {}, {})

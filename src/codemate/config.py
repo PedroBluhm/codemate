@@ -155,6 +155,15 @@ def _apply_file(cfg: Config, data: dict[str, Any]) -> None:
         cfg.tests = _parse_tests(data["tests"])
 
 
+def _normalize_root(root: str) -> str:
+    """Repo-relative POSIX form; the repo root is ``""``."""
+    path = root.replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    path = path.strip("/") if path != "/" else ""
+    return "" if path == "." else path
+
+
 def _parse_tests(raw: Any) -> dict[str, TestOverride]:
     if not isinstance(raw, dict):
         raise ConfigError("tests: expected a table")
@@ -169,7 +178,10 @@ def _parse_tests(raw: Any) -> dict[str, TestOverride]:
             else:
                 _check_type(f"{name}.{key}", value, str)
             setattr(override, key, value)
-        result[root] = override
+        key = _normalize_root(root)
+        if key in result:
+            raise ConfigError(f"tests: duplicate root {key!r} (from {root!r})")
+        result[key] = override
     return result
 
 
