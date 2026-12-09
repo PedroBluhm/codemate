@@ -1,0 +1,74 @@
+{% macro entry(e) -%}
+### {{ e.id }} · {{ e.label }} · `{{ e.where }}` · **{{ e.severity }}**{{ " · *inferred*" if e.inferred else "" }}{{ " · *AI finding*" if e.ai_finding else "" }}
+*Phase {{ e.phase }} — {{ e.phase_title }}*
+
+- **What:** {{ e.what }}
+- **Why:** {{ e.why }}
+- **Evidence:** {{ e.evidence }}
+- **Fix:** {{ e.fix }}
+{% endmacro -%}
+# Codemate review — {{ v.repo }}
+
+- **Run:** {{ v.run_id }}
+- **Mode:** {{ v.mode }}
+- **Base:** {{ v.base_ref }} ({{ v.base_sha }})
+- **Head:** {{ v.head_sha }}{{ " (working tree has uncommitted changes)" if v.dirty else "" }}
+- **Roots:** {{ v.roots | join(", ") }}
+
+## Phases
+
+| Phase | Root | Tool | Status |
+|---|---|---|---|
+{% for p in v.phases %}
+| {{ p.phase }} — {{ p.title }} | {{ p.root }} | {{ p.tool }} | {{ p.status }} |
+{% endfor %}
+
+## Summary
+
+{{ v.reviewed }} of {{ v.reviewable }} findings reviewed by AI. Dismissed as noise: {{ v.dismissed_count }}.
+
+| Phase | High | Medium | Low | Total |
+|---|---|---|---|---|
+{% for r in v.rows %}
+| {{ r.phase }} — {{ r.title }} | {{ r.high }} | {{ r.medium }} | {{ r.low }} | {{ r.total }} |
+{% endfor %}
+| **Total** | {{ v.totals.high }} | {{ v.totals.medium }} | {{ v.totals.low }} | {{ v.totals.total }} |
+
+**Worst files**
+
+{% for w in v.worst_files %}
+{{ loop.index }}. `{{ w.file }}` — weight {{ w.weight }} ({{ w.count }} findings)
+{% else %}
+None.
+{% endfor %}
+
+{% for s in v.sections %}
+## Phase {{ s.phase }} — {{ s.title }}
+
+{% if s.empty_note %}
+{{ s.empty_note }}
+
+{% endif %}
+{% for g in s.groups %}
+**{{ g.label }}**
+
+{% for e in g.entries %}
+{{ entry(e) }}
+{% endfor %}
+{% endfor %}
+{% endfor %}
+## Dismissed as noise
+
+{% for e in v.dismissed %}
+- `{{ e.id }}` · {{ e.label }} · `{{ e.where }}` — {{ e.why }}
+{% else %}
+None.
+{% endfor %}
+
+## Skipped phases
+
+{% for p in v.skipped %}
+- Phase {{ p.phase }} — {{ p.title }} ({{ p.tool }}, root {{ p.root }}): {{ p.status }}{{ " — " ~ p.reason if p.reason else "" }}
+{% else %}
+None.
+{% endfor %}
