@@ -64,3 +64,38 @@ def make_repo(
     if untracked:
         _apply(repo, untracked)
     return repo
+
+
+class FakeExecutor:
+    """Test double for ``CommandExecutor``: first matching rule answers, else 127.
+
+    Thread-safe: records ``calls`` and the peak of simultaneous ``run`` calls in
+    ``max_concurrency``. It never serializes handlers, so a sleeping handler lets
+    tests observe concurrency.
+    """
+
+    def __init__(self, rules=None) -> None:
+        import threading
+
+        self.rules = list(rules or [])
+        self.calls: list[list[str]] = []
+        self.max_concurrency = 0
+        self._active = 0
+        self._lock = threading.Lock()
+
+    def run(self, cmd, cwd, env=None, timeout=None):
+        from codemate.exec import CompletedCommand
+
+        cmd = list(cmd)
+        with self._lock:
+            self.calls.append(cmd)
+            self._active += 1
+            self.max_concurrency = max(self.max_concurrency, self._active)
+        try:
+            for matches, handler in self.rules:
+                if matches(cmd):
+                    return handler(cmd, Path(cwd))
+            return CompletedCommand(127, "", f"no fake rule for {cmd[0] if cmd else ''}", 0.0)
+        finally:
+            with self._lock:
+                self._active -= 1
