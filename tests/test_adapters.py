@@ -126,3 +126,8 @@ def test_python_interpreter_prefers_override_then_root_venv(tmp_path):
     _touch(tmp_path, str(_venv_python(tmp_path / "svc").relative_to(tmp_path)))
     assert python_for(tmp_path, root, None) == str(_venv_python(tmp_path / "svc"))
     assert python_for(tmp_path, root, TestOverride(python="/opt/py")) == "/opt/py"
+
+
+def test_coverage_env_is_supplied_by_the_adapter(tmp_path):
+    assert ADAPTERS["typescript"].coverage_env(tmp_path) == {}
+    assert ADAPTERS["python"].coverage_env(tmp_path) == {"COVERAGE_FILE": str(tmp_path / ".coverage")}

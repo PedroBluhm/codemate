@@ -155,3 +155,14 @@ def test_typescript_fixture_end_to_end(tmp_path):
     assert (h.dir / "report.md").exists() and (h.dir / "report.html").exists()
     assert all(line.startswith("?? .codemate/") for line in _git(repo, "status", "--porcelain"))
 
+
+
+def test_lizard_is_not_run_when_phases_0_and_3_are_disabled(tmp_path, monkeypatch):
+    repo = make_fixture_repo("py-pytest", tmp_path)
+    calls = []
+    monkeypatch.setattr("codemate.review.run_lizard", lambda ctx, rf: calls.append(rf) or [])
+    h = review(repo, ReviewOptions(phases={4}), executor=_fake_all_ok())
+    assert calls == []
+    statuses = _statuses(h)
+    for key in [(0, "lizard"), (3, "lizard")]:
+        assert (statuses[key].status, statuses[key].reason) == ("skipped", "disabled")

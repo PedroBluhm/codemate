@@ -52,6 +52,10 @@ class PythonAdapter:
             f"--cov={repo / root.path}", f"--cov-report=lcov:{out_dir}/lcov.info",
         ]
 
+    def coverage_env(self, out_dir: Path) -> dict[str, str]:
+        # Keep coverage.py's data file out of the project tree, apart per test file.
+        return {"COVERAGE_FILE": str(out_dir / ".coverage")}
+
     def lcov_path(self, out_dir: Path) -> Path:
         return out_dir / "lcov.info"
 

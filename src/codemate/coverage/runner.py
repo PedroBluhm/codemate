@@ -34,6 +34,7 @@ class _Run:
     test_file: str
     cmd: list[str]
     lcov: Path
+    env: dict[str, str]
     result: CompletedCommand | None = None
 
 
@@ -78,9 +79,7 @@ def _store_cache(path: Path, coverage: CoverageMap, test_map: TestMap) -> None:
 
 
 def _execute(ctx: PhaseContext, root_dir: Path, run: _Run) -> None:
-    # Keep coverage.py's data file out of the project tree (and apart per test file).
-    env = {"COVERAGE_FILE": str(run.lcov.parent / ".coverage")}
-    run.result = ctx.executor.run(run.cmd, cwd=root_dir, env=env, timeout=RUN_TIMEOUT_S)
+    run.result = ctx.executor.run(run.cmd, cwd=root_dir, env=run.env, timeout=RUN_TIMEOUT_S)
 
 
 def _build_test_map(
@@ -140,7 +139,7 @@ def run_coverage(ctx: PhaseContext, root: ProjectRoot) -> CoverageResult:
     for i, test_file in enumerate(files):
         out_dir = ctx.run.raw_dir("coverage", slug, str(i))
         cmd = adapter.coverage_command(ctx.repo, root, test_file, out_dir, ov)
-        runs.append(_Run(test_file, cmd, adapter.lcov_path(out_dir)))
+        runs.append(_Run(test_file, cmd, adapter.lcov_path(out_dir), adapter.coverage_env(out_dir)))
 
     workers = max(1, ctx.jobs) if ctx.config.mutation.parallel else 1
     with ThreadPoolExecutor(max_workers=workers) as pool:

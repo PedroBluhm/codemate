@@ -57,6 +57,9 @@ class TypeScriptAdapter:
             f"--test-reporter-destination={out_dir}/lcov.info", test_file,
         ]
 
+    def coverage_env(self, out_dir: Path) -> dict[str, str]:
+        return {}
+
     def lcov_path(self, out_dir: Path) -> Path:
         return out_dir / "lcov.info"
 

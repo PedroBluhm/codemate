@@ -97,6 +97,7 @@ class FakeExecutor:
 
         self.rules = list(rules or [])
         self.calls: list[list[str]] = []
+        self.envs: list[dict[str, str] | None] = []
         self.max_concurrency = 0
         self._active = 0
         self._lock = threading.Lock()
@@ -107,6 +108,7 @@ class FakeExecutor:
         cmd = list(cmd)
         with self._lock:
             self.calls.append(cmd)
+            self.envs.append(dict(env) if env else None)
             self._active += 1
             self.max_concurrency = max(self.max_concurrency, self._active)
         try:

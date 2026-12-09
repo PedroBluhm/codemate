@@ -243,3 +243,13 @@ def test_vitest_missing_lcov_hints_at_its_coverage_provider(tmp_path):
     res = run_coverage(ctx_with(tmp_path, fake), ProjectRoot("", "typescript", "vitest"))
     assert res.status.status == "skipped"
     assert res.status.reason == "coverage provider not installed: @vitest/coverage-v8"
+
+
+def test_runner_passes_the_adapter_env_to_the_executor(tmp_path):
+    _two_test_files(tmp_path)
+    fake = FakeExecutor([pytest_rule(TWO_FILES)])
+    run_coverage(ctx_with(tmp_path, fake), ROOT)
+    assert len(fake.envs) == 2
+    for cmd, env in zip(fake.calls, fake.envs, strict=True):
+        out_dir = _lcov_path(cmd).parent
+        assert env == {"COVERAGE_FILE": str(out_dir / ".coverage")}
