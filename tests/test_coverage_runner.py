@@ -235,3 +235,11 @@ def test_python_fixture_real_coverage(tmp_path):
     assert "billing/rules.py" in res.coverage
     assert res.test_map["billing/rules.py"]
     assert all(files == ["tests/test_rules.py"] for files in res.test_map["billing/rules.py"].values())
+
+
+def test_vitest_missing_lcov_hints_at_its_coverage_provider(tmp_path):
+    _touch(tmp_path, "src/a.test.ts")
+    fake = FakeExecutor([(lambda c: c[0] == "npx", lambda c, cwd: CompletedCommand(0, "", "", 0.0))])
+    res = run_coverage(ctx_with(tmp_path, fake), ProjectRoot("", "typescript", "vitest"))
+    assert res.status.status == "skipped"
+    assert res.status.reason == "coverage provider not installed: @vitest/coverage-v8"

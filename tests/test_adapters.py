@@ -98,6 +98,13 @@ def test_test_files_are_relative_to_the_root_and_overridable(tmp_path):
     assert ts.test_files(tmp_path, root, TestOverride(files=["e2e/**/*.check.ts"])) == ["e2e/b.check.ts"]
 
 
+def test_provider_hints():
+    ts, py = ADAPTERS["typescript"], ADAPTERS["python"]
+    assert ts.provider_hint(ProjectRoot("", "typescript", "vitest")) == "@vitest/coverage-v8"
+    assert ts.provider_hint(ProjectRoot("", "typescript", "jest")) is None
+    assert py.provider_hint(ProjectRoot("", "python", "pytest")) == "pytest-cov"
+
+
 def test_is_test_file():
     ts, py = ADAPTERS["typescript"], ADAPTERS["python"]
     assert ts.is_test_file("src/a.test.ts") and ts.is_test_file("src/__tests__/a.ts")

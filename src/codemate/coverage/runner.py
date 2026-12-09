@@ -20,7 +20,6 @@ from codemate.scope.roots import ProjectRoot
 TestMap = dict[str, dict[int, list[str]]]
 
 RUN_TIMEOUT_S = 600
-_PROVIDER_HINTS = {"vitest": "@vitest/coverage-v8", "pytest": "pytest-cov"}
 
 
 @dataclass
@@ -155,7 +154,7 @@ def run_coverage(ctx: PhaseContext, root: ProjectRoot) -> CoverageResult:
 
     if not any(r.lcov.is_file() for r in good):
         reason = "coverage provider not installed"
-        hint = _PROVIDER_HINTS.get(root.test_runner)
+        hint = adapter.provider_hint(root)
         return result("skipped", f"{reason}: {hint}" if hint else reason)
     coverage, test_map = _build_test_map(ctx, root, root_dir, good)
     if failed:

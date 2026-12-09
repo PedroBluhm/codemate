@@ -57,3 +57,6 @@ class TypeScriptAdapter:
 
     def lcov_path(self, out_dir: Path) -> Path:
         return out_dir / "lcov.info"
+
+    def provider_hint(self, root: ProjectRoot) -> str | None:
+        return "@vitest/coverage-v8" if root.test_runner == "vitest" else None

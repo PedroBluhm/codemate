@@ -30,6 +30,8 @@ class LanguageAdapter(Protocol):
 
     def lcov_path(self, out_dir: Path) -> Path: ...
 
+    def provider_hint(self, root: ProjectRoot) -> str | None: ...
+
 
 def _group(body: str, sep: str) -> str:
     return "(?:" + "|".join(re.escape(part) for part in body.split(sep)) + ")"
