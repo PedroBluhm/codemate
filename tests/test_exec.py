@@ -60,3 +60,30 @@ def test_fake_executor_counts_peak_concurrency(tmp_path):
     with ThreadPoolExecutor(4) as pool:
         list(pool.map(lambda i: fake.run(["t", str(i)], tmp_path), range(4)))
     assert fake.max_concurrency == 4 and len(fake.calls) == 4
+
+
+def test_timeout_kills_grandchildren_and_returns_promptly(tmp_path):
+    code = (
+        "import subprocess, sys, time\n"
+        "print('partial', flush=True)\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'])\n"
+        "time.sleep(8)\n"
+    )
+    t0 = time.monotonic()
+    r = SubprocessExecutor().run([sys.executable, "-c", code], tmp_path, timeout=1)
+    assert r.returncode == 124
+    assert time.monotonic() - t0 < 5
+    assert "partial" in r.stdout
+
+
+def test_bare_name_is_not_treated_as_cwd_path(tmp_path, monkeypatch):
+    (tmp_path / "python-decoy").mkdir()
+    monkeypatch.chdir(tmp_path)
+    r = SubprocessExecutor().run(["python-decoy"], tmp_path)
+    assert r.returncode == 127 and "not found" in r.stderr
+
+
+def test_relative_path_resolves_against_run_cwd_not_process_cwd(tmp_path):
+    # exists relative to the process cwd (repo root), but not relative to ``cwd``
+    r = SubprocessExecutor().run(["src/codemate/exec.py"], tmp_path)
+    assert r.returncode == 127 and "not found" in r.stderr
