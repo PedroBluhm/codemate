@@ -1,3 +1,5 @@
+import subprocess
+
 import pytest
 from helpers import drop, edit, lines, make_repo
 
@@ -83,3 +85,41 @@ def test_added_line_that_looks_like_a_diff_header_is_not_misparsed(tmp_path):
     repo = make_repo(tmp_path, base={"a.py": base}, head={"a.py": head})
     cs = collect_changes(repo, "main", False)
     assert cs.files == ["a.py"] and cs.changed_lines == {"a.py": {2, 3}}
+
+
+def test_non_utf8_changed_file_does_not_crash(tmp_path):
+    repo = make_repo(tmp_path, base={"a.py": lines(5)})
+    (repo / "a.py").write_bytes(b"line1\ncaf\xe9\nline3\nline4\nline5\n")
+    cs = collect_changes(repo, "main", False)
+    assert cs.changed_lines["a.py"] == {2}
+
+
+def test_mnemonic_prefix_config_does_not_break_paths(tmp_path):
+    repo = make_repo(tmp_path, base={"a.py": lines(5)})
+    subprocess.run(["git", "config", "diff.mnemonicPrefix", "true"], cwd=repo, check=True)
+    (repo / "a.py").write_text(edit(lines(5), 2), encoding="utf-8", newline="")
+    cs = collect_changes(repo, "main", False)
+    assert cs.changed_lines == {"a.py": {2}}
+
+
+def test_noprefix_config_keeps_real_b_directory(tmp_path):
+    repo = make_repo(tmp_path, base={"b/x.py": lines(5)})
+    subprocess.run(["git", "config", "diff.noprefix", "true"], cwd=repo, check=True)
+    (repo / "b" / "x.py").write_text(edit(lines(5), 2), encoding="utf-8", newline="")
+    assert collect_changes(repo, "main", False).changed_lines == {"b/x.py": {2}}
+
+
+def test_pure_rename_is_a_changed_file(tmp_path):
+    repo = make_repo(
+        tmp_path, base={"old.py": lines(20)}, head={"old.py": None, "new.py": lines(20)}
+    )
+    cs = collect_changes(repo, "main", False)
+    assert cs.files == ["new.py"] and cs.changed_lines == {"new.py": set()}
+    assert classify(Location("new.py", 3, 4), cs) is Scope.CHANGED_FILE
+
+
+def test_empty_untracked_file_is_a_changed_file(tmp_path):
+    repo = make_repo(tmp_path, base={"a.py": "x\n"}, untracked={"empty.py": ""})
+    cs = collect_changes(repo, "main", False)
+    assert cs.changed_lines["empty.py"] == set() and "empty.py" in cs.files
+    assert classify(Location("empty.py", 1, 1), cs) is Scope.CHANGED_FILE

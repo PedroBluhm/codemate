@@ -58,6 +58,7 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",
     )
 
 
@@ -92,6 +93,8 @@ def _parse_diff(diff: str) -> tuple[dict[str, set[int]], set[str]]:
                 touched = set(range(start, start + count))
             changed.setdefault(current, set()).update(touched)
             in_hunk = True
+    for path in renamed:
+        changed.setdefault(path, set())
     return changed, renamed
 
 
@@ -112,14 +115,13 @@ def collect_changes(repo: Path, base_ref: str, all_files: bool) -> ChangeSet:
     head_sha = _git_ok(repo, "rev-parse", "HEAD").strip()
     dirty = bool(_git_ok(repo, "status", "--porcelain").strip())
 
-    diff = _git_ok(repo, "diff", "-U0", "--no-color", "--no-ext-diff", "-M", base_sha)
+    diff = _git_ok(repo, "diff", "-U0", "--no-color", "--no-ext-diff", "-M",
+                   "--src-prefix=a/", "--dst-prefix=b/", base_sha)
     changed, renamed = _parse_diff(diff)
 
     untracked = [p for p in _git_ok(repo, "ls-files", "--others", "--exclude-standard").splitlines() if p]
     for rel in untracked:
-        n = _line_count(repo / rel)
-        if n:
-            changed[rel] = set(range(1, n + 1))
+        changed[rel] = set(range(1, _line_count(repo / rel) + 1))
 
     if all_files:
         tracked = [p for p in _git_ok(repo, "ls-files").splitlines() if p]
