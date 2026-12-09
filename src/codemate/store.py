@@ -1,23 +1,44 @@
-"""On-disk run store: ``<repo>/.codemate/runs/<id>/``."""
+"""On-disk run store: ``<repo>/.codemate/runs/<id>/``.
+
+The engine can run in a background process while CLI commands read the same files. Single-writer
+rule: the engine is the only writer of ``run.json``, ``findings.jsonl``, ``dismissed.jsonl`` and
+``heartbeat``; CLI commands write only ``annotations.jsonl``. Readers skip a half-written last line,
+and both sides retry a file operation that Windows refuses while the other side has the file open.
+"""
 from __future__ import annotations
 
 import json
 import os
 import threading
+import time
 from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from codemate.model import Annotation, Finding, PhaseStatus, RunInfo
+from codemate.model import Annotation, Dismissed, Finding, PhaseStatus, RunInfo
 
 _ENC = "utf-8"
 OWN_DIR = ".codemate"
+REPLACE_RETRIES = 40
+RETRY_SLEEP_S = 0.05
 
 
 # One lock per run directory, shared by every handle for that run.
 _LOCKS: dict[Path, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
+
+
+def _read_text(path: Path) -> str:
+    """Read a file, retrying while Windows refuses it because the writer is replacing it."""
+    for attempt in range(REPLACE_RETRIES):
+        try:
+            return path.read_text(encoding=_ENC)
+        except PermissionError:
+            if attempt == REPLACE_RETRIES - 1:
+                raise
+            time.sleep(RETRY_SLEEP_S)
+    raise AssertionError("unreachable")
 
 
 class RunNotFound(Exception):
@@ -83,13 +104,29 @@ class RunHandle:
                 latest[f.id] = f
         return list(latest.values())
 
+    def append_dismissed(self, items: Iterable[Dismissed]) -> None:
+        self._append_lines("dismissed.jsonl", [d.to_dict() for d in items])
+
+    def read_dismissed(self) -> list[Dismissed]:
+        return [Dismissed.from_dict(d) for d in self._read_lines("dismissed.jsonl")]
+
+    # -- heartbeat --------------------------------------------------------
+    def write_heartbeat(self, at: float) -> None:
+        self._write_atomic(self.dir / "heartbeat", f"{at:.3f}\n")
+
+    def read_heartbeat(self) -> float | None:
+        try:
+            return float(_read_text(self.dir / "heartbeat"))
+        except (OSError, ValueError):
+            return None
+
     # -- misc files -------------------------------------------------------
     def write_json(self, name: str, obj: Any) -> None:
         with self._lock:
             self._write_atomic(self.dir / name, json.dumps(obj, indent=2))
 
     def read_json(self, name: str) -> Any:
-        return json.loads((self.dir / name).read_text(encoding=_ENC))
+        return json.loads(_read_text(self.dir / name))
 
     def raw_dir(self, *parts: str) -> Path:
         path = self.dir.joinpath("raw", *parts)
@@ -110,14 +147,23 @@ class RunHandle:
         with self._lock:
             if not path.exists():
                 return []
-            text = path.read_text(encoding=_ENC)
-        return [json.loads(line) for line in text.split("\n") if line.strip()]
+            text = _read_text(path)
+        # A last segment without its newline is a line the engine is still writing.
+        complete = text.split("\n")[:-1]
+        return [json.loads(line) for line in complete if line.strip()]
 
     def _write_atomic(self, path: Path, text: str) -> None:
         tmp = path.with_name(path.name + ".tmp")
         with open(tmp, "w", encoding=_ENC, newline="\n") as fh:
             fh.write(text)
-        os.replace(tmp, path)
+        for attempt in range(REPLACE_RETRIES):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == REPLACE_RETRIES - 1:
+                    raise
+                time.sleep(RETRY_SLEEP_S)
 
 
 class RunStore:

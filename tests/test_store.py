@@ -1,10 +1,13 @@
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
 from codemate.model import (
     Annotation,
+    Dismissed,
     Evidence,
     Finding,
     Location,
@@ -185,3 +188,64 @@ def test_later_agent_finding_with_the_same_id_replaces_the_earlier_one(tmp_path)
     for f in (first, other, retry):
         h.append_agent_finding(f)
     assert h.read_agent_findings() == [retry, other]
+
+
+def new_run(tmp_path):
+    return RunStore(tmp_path).create_run(make_info())
+
+
+FINDING = make_finding()
+
+
+def test_read_findings_ignores_a_torn_last_line(tmp_path):
+    run = new_run(tmp_path)
+    run.append_findings([FINDING])
+    with open(run.dir / "findings.jsonl", "a", encoding="utf-8", newline="\n") as fh:
+        fh.write('{"id": "CM-COV-')  # no newline: the engine is mid-write
+    assert [f.id for f in run.read_findings()] == [FINDING.id]
+
+
+def test_write_info_retries_a_sharing_violation(tmp_path, monkeypatch):
+    run = new_run(tmp_path)
+    real, calls = os.replace, []
+
+    def flaky(src, dst):
+        calls.append(dst)
+        if len(calls) < 3:
+            raise PermissionError(13, "being read")
+        real(src, dst)
+
+    monkeypatch.setattr("codemate.store.os.replace", flaky)
+    monkeypatch.setattr("codemate.store.time.sleep", lambda s: None)
+    run.write_info(run.read_info())
+    assert len(calls) == 3
+
+
+def test_read_json_retries_a_sharing_violation(tmp_path, monkeypatch):
+    run = new_run(tmp_path)
+    real, calls = Path.read_text, []
+
+    def flaky(self, *a, **kw):
+        calls.append(self)
+        if len(calls) < 2:
+            raise PermissionError(13, "being replaced")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "read_text", flaky)
+    monkeypatch.setattr("codemate.store.time.sleep", lambda s: None)
+    assert run.read_info().id == run.dir.name
+
+
+def test_dismissed_round_trip(tmp_path):
+    run = new_run(tmp_path)
+    items = [Dismissed("CM-MUT", "src/a.tsx", 3, "class-string mutant", '`"h-4"` → `""`', "stryker"),
+             Dismissed("CM-MUT", "src/a.tsx", 9, "class-string mutant", '`"flex"` → `""`', "stryker")]
+    run.append_dismissed(items)
+    assert run.read_dismissed() == items
+
+
+def test_heartbeat_round_trip(tmp_path):
+    run = new_run(tmp_path)
+    assert run.read_heartbeat() is None
+    run.write_heartbeat(1765262400.25)
+    assert run.read_heartbeat() == 1765262400.25

@@ -80,3 +80,12 @@ def test_run_info_round_trips_through_dict():
                 head_sha="b", dirty=False, roots=[{"path": "."}],
                 phases=[PhaseStatus(0, ".", "lizard", "ran", duration_s=1.5)])
     assert RunInfo.from_dict(r.to_dict()) == r
+
+
+def test_phase_status_batches_round_trip():
+    status = PhaseStatus(1, "", "stryker", "running", batches={"total": 3, "done": 1, "failed": 0})
+    info = RunInfo("r", "running", "changed", "main", "b", "h", False, [], [status])
+    assert RunInfo.from_dict(info.to_dict()).phases[0].batches == {"total": 3, "done": 1, "failed": 0}
+    legacy = info.to_dict()
+    del legacy["phases"][0]["batches"]
+    assert RunInfo.from_dict(legacy).phases[0].batches is None

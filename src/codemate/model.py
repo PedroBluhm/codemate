@@ -115,6 +115,27 @@ class PhaseStatus:
     duration_s: float | None = None
     # A root is its path *and* its language: a TypeScript and a Python root can share a directory.
     language: str | None = None
+    # Batch progress of a phase that runs in batches: keys ``total``, ``done`` and ``failed``.
+    batches: dict[str, int] | None = None
+
+
+@dataclass(frozen=True)
+class Dismissed:
+    """An item the engine dropped on its own (not a finding), kept so the report can say why."""
+
+    rule: str
+    file: str
+    line: int
+    reason: str
+    detail: str
+    tool: str
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Dismissed:
+        return cls(d["rule"], d["file"], d["line"], d["reason"], d["detail"], d["tool"])
 
 
 @dataclass
