@@ -41,10 +41,12 @@ from tests.helpers import (
 
 DATA = Path(__file__).parent / "data"
 ROOT = ProjectRoot("", "typescript", "vitest")
+NODE_ARGV = ["node", "--version"]
 NPM_ARGV = [
-    "npm", "install", "--no-audit", "--no-fund", "--omit=peer", "--legacy-peer-deps",
+    "npm", "install", "--no-audit", "--no-fund", "--omit=peer", "--legacy-peer-deps", "--ignore-scripts",
     "@stryker-mutator/core@10.1.1", "@stryker-mutator/vitest-runner@10.1.1",
 ]
+HOISTED = "this root's dependencies are hoisted to the repo top; Stryker's sandbox can't resolve them yet"
 ERROR_LINE = "\x1b[31m12:00:01 (4242) ERROR DryRunExecutor One or more tests failed in the initial test run\x1b[39m"
 TOOL = MutatorTool(("node", "/tools/stryker.js"), "10.1.1", "codemate")
 
@@ -65,6 +67,19 @@ def _repo(tmp_path: Path, vitest: bool = True) -> Path:
 
 def _npm_install(cmd) -> bool:
     return cmd[:2] == ["npm", "install"]
+
+
+def _node_version(cmd) -> bool:
+    return cmd == NODE_ARGV
+
+
+def _setup_executor(*rules, node: str = "v22.12.0") -> FakeExecutor:
+    """A ``FakeExecutor`` for ``setup``: ``node --version`` prints ``node``, then ``rules`` answer."""
+    return FakeExecutor([(_node_version, lambda cmd, cwd: CompletedCommand(0, f"{node}\n", "", 0.1)), *rules])
+
+
+def _npm_calls(fake: FakeExecutor) -> list:
+    return [c for c in fake.calls if _npm_install(c)]
 
 
 def _install_ok(cmd, cwd):
@@ -159,6 +174,13 @@ def test_parse_report_reads_javascript_columns_and_keeps_unknown_test_ids(tmp_pa
     assert (m.original, m.status, m.covered_by, m.killed_by) == ("b && c", MutantStatus.TIMEOUT, ("a > works", "7"), ())
 
 
+def test_parse_report_flags_string_literal_mutants(tmp_path):
+    data = json.loads((DATA / "stryker-report.json").read_text(encoding="utf-8"))
+    mutants = parse_report(data, tmp_path, tmp_path)
+    assert {m.mutator for m in mutants if m.string_literal} == {"StringLiteral"}
+    assert any(not m.string_literal for m in mutants)
+
+
 def test_parse_report_drops_files_outside_the_repo(tmp_path):
     mutant = {"id": "1", "mutatorName": "StringLiteral", "replacement": '""', "status": "Survived",
               "location": {"start": {"line": 1, "column": 1}, "end": {"line": 1, "column": 4}}}
@@ -208,31 +230,58 @@ def test_batch_config_for_the_repo_top_root(tmp_path):
     )
 
 
+def test_batch_config_escapes_glob_characters_in_paths(tmp_path):
+    # Stryker matches `mutate` and `testFiles` as minimatch globs: each path must match only itself.
+    batch = Batch(1, (
+        LineRange("apps/web/src/app/[id]/page.tsx", 3, 5),
+        LineRange("apps/web/src/{x}.ts", 1, 2),
+        LineRange("apps/web/src/(group)/a*b?.ts", 7, 7),
+        LineRange("apps/web/!lead/x.ts", 1, 1),
+    ), ("apps/web/src/app/[id]/page.test.tsx", "apps/web/test/{x}.test.ts"))
+    config = batch_config("apps/web", batch, "vitest", 1, tmp_path / "s", tmp_path / "r.json")
+    assert config["mutate"] == [
+        "src/app/[[]id[]]/page.tsx:3-5",
+        "src/[{]x[}].ts:1-2",
+        "src/[(]group[)]/a[*]b[?].ts:7-7",
+        "./!lead/x.ts:1-1",
+    ]
+    assert config["testFiles"] == ["src/app/[[]id[]]/page.test.tsx", "test/[{]x[}].test.ts"]
+
+
+def test_batch_config_turns_commas_into_one_character_wildcards_when_a_path_has_a_brace(tmp_path):
+    # Brace expansion splits "{a,b}" before any glob escape is read: "?" keeps it one pattern.
+    batch = Batch(1, (LineRange("src/{a,b}/c.ts", 1, 1), LineRange("src/a,b.ts", 2, 2)), ("test/{a,b}.test.ts",))
+    config = batch_config("", batch, "jest", 1, tmp_path / "s", tmp_path / "r.json")
+    assert config["mutate"] == ["src/[{]a?b[}]/c.ts:1-1", "src/a,b.ts:2-2"]
+    assert config["testFiles"] == ["test/[{]a?b[}].test.ts"]
+
+
 def test_setup_prefers_the_targets_stryker_10(tmp_path):
     repo = _repo(tmp_path)
     _package(repo, "@stryker-mutator/core", "10.0.2")
     _package(repo, "@stryker-mutator/vitest-runner", "10.0.2")
-    fake = FakeExecutor([(_npm_install, _install_ok)])
+    _package(repo / "apps" / "web", "vitest", "5.1.2")
+    fake = _setup_executor((_npm_install, _install_ok))
     tool = StrykerMutator().setup(repo, ProjectRoot("apps/web", "typescript", "vitest"), fake)
     core = repo / "node_modules" / "@stryker-mutator" / "core"
     assert tool == MutatorTool(("node", str(core / "bin" / "stryker.js")), "10.0.2", "target")
-    assert fake.calls == []
+    assert fake.calls == [NODE_ARGV]
 
 
 def test_setup_ignores_a_targets_stryker_9(tmp_path):
     repo = _repo(tmp_path)
     _package(repo, "@stryker-mutator/core", "9.6.1")
     _package(repo, "@stryker-mutator/vitest-runner", "9.6.1")
-    fake = FakeExecutor([(_npm_install, _install_ok)])
+    fake = _setup_executor((_npm_install, _install_ok))
     tool = StrykerMutator().setup(repo, ROOT, fake)
-    assert (tool.source, tool.version, fake.calls) == ("codemate", "10.1.1", [NPM_ARGV])
+    assert (tool.source, tool.version, fake.calls) == ("codemate", "10.1.1", [NODE_ARGV, NPM_ARGV])
 
 
 def test_setup_ignores_a_targets_stryker_10_without_the_runner_plugin(tmp_path):
     repo = _repo(tmp_path)
     _package(repo, "@stryker-mutator/core", "10.0.2")
     _package(repo, "@stryker-mutator/jest-runner", "10.0.2")
-    fake = FakeExecutor([(_npm_install, _install_ok)])
+    fake = _setup_executor((_npm_install, _install_ok))
     assert StrykerMutator().setup(repo, ROOT, fake).source == "codemate"
 
 
@@ -244,10 +293,10 @@ def test_setup_installs_into_codemate_tools(tmp_path):
         seen.append((cwd.name, json.loads((cwd / "package.json").read_text(encoding="utf-8"))))
         return _install_ok(cmd, cwd)
 
-    fake = FakeExecutor([(_npm_install, install)])
+    fake = _setup_executor((_npm_install, install))
     tool = StrykerMutator().setup(repo, ROOT, fake)
     final = _tools(repo) / "stryker-10.1.1-vitest"
-    assert fake.calls == [NPM_ARGV]
+    assert fake.calls == [NODE_ARGV, NPM_ARGV]
     assert seen[0][0].startswith("stryker-10.1.1-vitest.tmp-") and seen[0][1] == {"private": True}
     assert [p.name for p in _tools(repo).iterdir()] == ["stryker-10.1.1-vitest"]
     core = final / "node_modules" / "@stryker-mutator" / "core"
@@ -256,10 +305,10 @@ def test_setup_installs_into_codemate_tools(tmp_path):
 
 def test_setup_reuses_an_installed_tool(tmp_path):
     repo = _repo(tmp_path)
-    fake = FakeExecutor([(_npm_install, _install_ok)])
+    fake = _setup_executor((_npm_install, _install_ok))
     first = StrykerMutator().setup(repo, ROOT, fake)
     second = StrykerMutator().setup(repo, ROOT, fake)
-    assert first == second and len(fake.calls) == 1
+    assert first == second and len(_npm_calls(fake)) == 1
 
 
 def test_concurrent_setups_install_once(tmp_path):
@@ -272,10 +321,10 @@ def test_concurrent_setups_install_once(tmp_path):
         time.sleep(0.2)
         return _install_ok(cmd, cwd)
 
-    fake = FakeExecutor([(_npm_install, slow_install)])
+    fake = _setup_executor((_npm_install, slow_install))
     with ThreadPoolExecutor(4) as pool:
         tools = list(pool.map(lambda _: StrykerMutator().setup(repo, ROOT, fake), range(4)))
-    assert len(set(tools)) == 1 and len(fake.calls) == 1
+    assert len(set(tools)) == 1 and len(_npm_calls(fake)) == 1
     assert [p.name for p in _tools(repo).iterdir()] == ["stryker-10.1.1-vitest"]
 
 
@@ -287,14 +336,14 @@ def test_failed_install_leaves_nothing_behind(tmp_path):
         return CompletedCommand(1, "", "npm error code ENOTFOUND\nnpm error network request failed", 3.0)
 
     with pytest.raises(MutatorUnavailable) as e:
-        StrykerMutator().setup(repo, ROOT, FakeExecutor([(_npm_install, fail)]))
+        StrykerMutator().setup(repo, ROOT, _setup_executor((_npm_install, fail)))
     assert str(e.value) == "could not install Stryker: npm error code ENOTFOUND"
     assert list(_tools(repo).iterdir()) == []
 
 
 def test_failed_install_without_npm_error_lines_uses_the_first_output_line(tmp_path):
     repo = _repo(tmp_path)
-    fake = FakeExecutor([(_npm_install, lambda cmd, cwd: CompletedCommand(1, "\nsomething broke\n", "", 1.0))])
+    fake = _setup_executor((_npm_install, lambda cmd, cwd: CompletedCommand(1, "\nsomething broke\n", "", 1.0)))
     with pytest.raises(MutatorUnavailable, match="^could not install Stryker: something broke$"):
         StrykerMutator().setup(repo, ROOT, fake)
 
@@ -302,7 +351,7 @@ def test_failed_install_without_npm_error_lines_uses_the_first_output_line(tmp_p
 def test_setup_without_npm(tmp_path):
     repo = _repo(tmp_path)
     with pytest.raises(MutatorUnavailable) as e:
-        StrykerMutator().setup(repo, ROOT, FakeExecutor())
+        StrykerMutator().setup(repo, ROOT, _setup_executor())
     assert str(e.value) == "npm not available"
     assert list(_tools(repo).iterdir()) == []
 
@@ -313,11 +362,80 @@ def test_setup_needs_vitest_reachable_from_the_repo_top(tmp_path):
         pytest.skip("a parent of the temp dir has node_modules/vitest")
     _package(repo / "apps" / "web", "vitest", "5.1.2")  # only the root's own copy: not reachable from the tools
     root = ProjectRoot("apps/web", "typescript", "vitest")
-    fake = FakeExecutor([(_npm_install, _install_ok)])
+    fake = _setup_executor((_npm_install, _install_ok))
     with pytest.raises(MutatorUnavailable) as e:
         StrykerMutator().setup(repo, root, fake)
     assert str(e.value).startswith("vitest is not in")
     assert fake.calls == [] and not _tools(repo).exists()
+
+
+@pytest.mark.parametrize("runner", ["vitest", "jest"])
+def test_a_nested_root_whose_runner_is_hoisted_is_skipped_up_front(tmp_path, runner):
+    repo = _repo(tmp_path)
+    _package(repo, runner, "30.0.0")  # only at the repo top
+    (repo / "apps" / "web").mkdir(parents=True)
+    fake = _setup_executor((_npm_install, _install_ok))
+    with pytest.raises(MutatorUnavailable) as e:
+        StrykerMutator().setup(repo, ProjectRoot("apps/web", "typescript", runner), fake)
+    assert str(e.value) == HOISTED
+    assert fake.calls == [] and not _tools(repo).exists()
+
+
+@pytest.mark.parametrize("runner", ["vitest", "jest"])
+def test_a_nested_root_with_its_own_runner_proceeds(tmp_path, runner):
+    repo = _repo(tmp_path)  # vitest at the repo top too: Codemate's own copy loads it from there
+    _package(repo / "apps" / "web", runner, "30.0.0")
+
+    def install(cmd, cwd):
+        _package(cwd, "@stryker-mutator/core", STRYKER_VERSION)
+        return CompletedCommand(0, "", "", 1.0)
+
+    fake = _setup_executor((_npm_install, install))
+    tool = StrykerMutator().setup(repo, ProjectRoot("apps/web", "typescript", runner), fake)
+    assert (tool.source, fake.calls[0]) == ("codemate", NODE_ARGV)
+    assert [c[-1] for c in _npm_calls(fake)] == [f"@stryker-mutator/{runner}-runner@10.1.1"]
+
+
+def test_the_repo_top_root_needs_no_runner_of_its_own(tmp_path):
+    repo = _repo(tmp_path)
+    tool = StrykerMutator().setup(repo, ProjectRoot("", "typescript", "jest"), _setup_executor((_npm_install, _install_ok)))
+    assert tool.source == "codemate"
+
+
+def test_setup_without_node(tmp_path):
+    repo = _repo(tmp_path)
+    fake = FakeExecutor([(_npm_install, _install_ok)])  # node --version: 127
+    with pytest.raises(MutatorUnavailable) as e:
+        StrykerMutator().setup(repo, ROOT, fake)
+    assert str(e.value) == "node not available"
+    assert fake.calls == [NODE_ARGV] and not _tools(repo).exists()
+
+
+@pytest.mark.parametrize("own_stryker", [False, True])
+def test_setup_needs_node_22(tmp_path, own_stryker):
+    repo = _repo(tmp_path)
+    if own_stryker:
+        _package(repo, "@stryker-mutator/core", "10.0.2")
+        _package(repo, "@stryker-mutator/vitest-runner", "10.0.2")
+    fake = _setup_executor((_npm_install, _install_ok), node="v20.11.1")
+    with pytest.raises(MutatorUnavailable) as e:
+        StrykerMutator().setup(repo, ROOT, fake)
+    assert str(e.value) == "Stryker 10 needs Node 22 or newer (found v20.11.1)"
+    assert fake.calls == [NODE_ARGV] and not _tools(repo).exists()
+
+
+def test_node_version_runs_in_the_root(tmp_path):
+    repo = _repo(tmp_path)
+    _package(repo / "apps" / "web", "vitest", "5.1.2")
+    seen = []
+
+    def node(cmd, cwd):
+        seen.append(cwd)
+        return CompletedCommand(0, "v24.14.0\n", "", 0.1)
+
+    StrykerMutator().setup(repo, ProjectRoot("apps/web", "typescript", "vitest"),
+                           FakeExecutor([(_node_version, node), (_npm_install, _install_ok)]))
+    assert seen == [repo / "apps" / "web"]
 
 
 def test_node_runner_is_skipped_until_m3():

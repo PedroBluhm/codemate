@@ -31,11 +31,17 @@ STRYKER_VERSION = "10.1.1"
 RUNNER_PACKAGES = {"vitest": "@stryker-mutator/vitest-runner", "jest": "@stryker-mutator/jest-runner"}
 INSTALL_TIMEOUT_S = 600
 BATCH_TIMEOUT_S = 1800
+NODE_TIMEOUT_S = 60
+NODE_MIN_MAJOR = 22
+
+_HOISTED = "this root's dependencies are hoisted to the repo top; Stryker's sandbox can't resolve them yet"
+_NODE_MAJOR = re.compile(r"v(\d+)\.")
 
 _CORE = ("node_modules", "@stryker-mutator", "core")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _ERROR_LINE = re.compile(r"\bERROR\s+\S+\s+(.*)")
 _LINE_BREAK = re.compile("\r\n?|[\n\u2028\u2029]")  # JavaScript's line terminators
+_GLOB_CHARS = frozenset("[]{}*?()")  # with "(" escaped, "!", "+" and "@" start no extglob
 _STATUS = {
     "Killed": MutantStatus.KILLED,
     "Survived": MutantStatus.SURVIVED,
@@ -93,6 +99,20 @@ def _targets_stryker(repo: Path, root: ProjectRoot, runner_pkg: str) -> MutatorT
     return None
 
 
+def _check_node(root_dir: Path, executor: CommandExecutor) -> None:
+    """Raise ``MutatorUnavailable`` without node, or with a node older than Stryker 10 supports.
+
+    A version it cannot read is let through: Stryker itself then reports what is wrong, per batch.
+    """
+    done = executor.run(["node", "--version"], root_dir, timeout=NODE_TIMEOUT_S)
+    if done.returncode == 127:
+        raise MutatorUnavailable("node not available")
+    found = done.stdout.strip()
+    major = _NODE_MAJOR.match(found)
+    if major is not None and int(major.group(1)) < NODE_MIN_MAJOR:
+        raise MutatorUnavailable(f"Stryker 10 needs Node {NODE_MIN_MAJOR} or newer (found {found})")
+
+
 def _first_error_line(stdout: str, stderr: str) -> str:
     err = stderr.splitlines()
     for line in err:
@@ -125,7 +145,7 @@ def _install(final: Path, runner_pkg: str, executor: CommandExecutor) -> None:
     staging.mkdir(parents=True, exist_ok=True)
     (staging / "package.json").write_text('{"private": true}\n', encoding="utf-8")
     argv = [
-        "npm", "install", "--no-audit", "--no-fund", "--omit=peer", "--legacy-peer-deps",
+        "npm", "install", "--no-audit", "--no-fund", "--omit=peer", "--legacy-peer-deps", "--ignore-scripts",
         f"@stryker-mutator/core@{STRYKER_VERSION}", f"{runner_pkg}@{STRYKER_VERSION}",
     ]
     try:
@@ -176,6 +196,19 @@ def _root_relative(root_path: str, file: str) -> str:
     return PurePosixPath(file).relative_to(root_path).as_posix() if root_path else file
 
 
+def _literal_glob(path: str) -> str:
+    """``path`` as a pattern that Stryker's minimatch matches against that path alone.
+
+    Stryker turns every backslash into ``/`` before matching, so each glob character goes in a
+    one-character class instead (``[`` becomes ``[[]``). Brace expansion splits ``{a,b}`` on the raw
+    text, before any class is read, so in a path with a ``{`` each comma becomes ``?``: any one character.
+    A leading ``!`` would turn a ``mutate`` entry into an exclusion; ``./`` keeps it a path.
+    """
+    braces = "{" in path
+    text = "".join(f"[{c}]" if c in _GLOB_CHARS else "?" if c == "," and braces else c for c in path)
+    return f"./{text}" if text.startswith("!") else text
+
+
 def batch_config(
     root_path: str, batch: Batch, runner: str, concurrency: int, sandbox: Path, report: Path
 ) -> dict:
@@ -185,8 +218,8 @@ def batch_config(
         "plugins": [RUNNER_PACKAGES[runner]],
         "coverageAnalysis": "perTest",
         "concurrency": concurrency,
-        "mutate": [f"{_root_relative(root_path, r.file)}:{r.start}-{r.end}" for r in batch.ranges],
-        "testFiles": [_root_relative(root_path, f) for f in batch.test_files],
+        "mutate": [f"{_literal_glob(_root_relative(root_path, r.file))}:{r.start}-{r.end}" for r in batch.ranges],
+        "testFiles": [_literal_glob(_root_relative(root_path, f)) for f in batch.test_files],
         "tempDirName": sandbox.as_posix(),
         "cleanTempDir": "always",
         "ignorePatterns": ["/.codemate", "/.git"],
@@ -259,6 +292,7 @@ def parse_report(data: dict, repo: Path, root_dir: Path) -> list[Mutant]:
                 covered_by=_names(raw.get("coveredBy"), tests),
                 killed_by=_names(raw.get("killedBy"), tests),
                 static=bool(raw.get("static", False)),
+                string_literal=raw["mutatorName"] == "StringLiteral",
             ))
     return sorted(mutants, key=lambda m: (m.file, m.start_line, m.start_col, m.id))
 
@@ -277,15 +311,20 @@ class StrykerMutator:
         if runner_pkg is None:
             raise MutatorUnavailable(f"Stryker does not support the {runner} test runner")
         repo = Path(repo)
+        root_dir = repo / root.path
+        # The sandbox is a copy of the root alone: a nested root must resolve its runner from its own folder.
+        if root.path and not (root_dir / "node_modules" / runner / "package.json").is_file():
+            raise MutatorUnavailable(_HOISTED)
         own = _targets_stryker(repo, root, runner_pkg)
-        if own is not None:
-            return own
         # Codemate's copy loads vitest from above <repo>/.codemate/tools: check before any download.
-        if runner == "vitest" and not _vitest_reachable(repo):
+        if own is None and runner == "vitest" and not _vitest_reachable(repo):
             raise MutatorUnavailable(
                 "vitest is not in <repo>/node_modules, where Codemate's Stryker loads it from; add "
                 "@stryker-mutator/core and @stryker-mutator/vitest-runner 10 to this root's devDependencies"
             )
+        _check_node(root_dir, executor)
+        if own is not None:
+            return own
         final = repo / ".codemate" / "tools" / f"stryker-{STRYKER_VERSION}-{runner}"
         core = final.joinpath(*_CORE)
         if not (core / "package.json").is_file():

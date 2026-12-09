@@ -51,6 +51,7 @@ class Mutant:
     covered_by: tuple[str, ...]  # test names
     killed_by: tuple[str, ...]
     static: bool = False
+    string_literal: bool = False  # it replaces a string literal: the class-string filter applies
 
     def to_evidence(self) -> dict:
         return {

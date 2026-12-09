@@ -172,7 +172,7 @@ Globs match the whole path, not a suffix: `ignore` patterns match repo-relative 
 
 ## Mutation testing
 
-Phases 1 and 2 mutate the lines a branch changed and report the mutants no test kills (`CM-MUT`). It runs for Vitest and Jest roots with Stryker 10.1.1, which needs Node 22 or newer.
+Phases 1 and 2 mutate the lines a branch changed and report the mutants no test kills (`CM-MUT`). It runs for Vitest and Jest roots with Stryker 10.1.1, which needs Node 22 or newer: with an older `node --version`, or no `node` on PATH, the root's mutation phase is skipped with that reason.
 
 - **Which Stryker.** Codemate uses the target's own Stryker when it is version 10.x and its runner package (`@stryker-mutator/vitest-runner` or `@stryker-mutator/jest-runner`) is installed. Otherwise it installs its own copy (about 53 MB, once per repo) into `<repo>/.codemate/tools/stryker-10.1.1-<runner>/`. That directory is a cache: it is kept between runs, git-ignored with the rest of `.codemate/`, and safe to delete.
 - **Sandboxes.** Each batch runs in a sandbox under the system temp dir, `codemate/<run id>-<hash>/...`, removed after the batch. The repo is never modified.
@@ -187,7 +187,8 @@ Limitations:
 
 - `node:test` roots are not mutated yet (M3); Python mutation is M4.
 - A root whose vitest is not installed at the repo top cannot use Codemate's own Stryker; add Stryker 10 to that root's devDependencies.
-- A root in a subdirectory whose dependencies are hoisted to the repo-top `node_modules` cannot resolve them from the temp-dir sandbox yet.
+- A root in a subdirectory whose dependencies are hoisted to the repo-top `node_modules` cannot resolve them from the temp-dir sandbox yet: when its test runner (`vitest` or `jest`) is not in its own `node_modules`, its mutation phase is skipped up front.
+- Stryker matches the files to mutate as globs under the root's absolute path. Codemate escapes each file's path inside the root, but a root whose absolute path holds a glob character such as `[`, `{` or `*` gets no mutants.
 - Vitest's coverage run filters test files by substring, so two test files whose paths end the same way (`test/a.test.ts` and `legacy/test/a.test.ts`) can mix their coverage.
 
 ## Runs

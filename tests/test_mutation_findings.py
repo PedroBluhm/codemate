@@ -16,9 +16,9 @@ CHANGES = ChangeSet("changed", "main", "b", "h", False, ["src/a.ts"], {"src/a.ts
 
 
 def m(id, line, status, mutator="EqualityOperator", original="total > 0", replacement="total >= 0",
-      col=5, end_line=None, covered=("billing > totals",)):
+      col=5, end_line=None, covered=("billing > totals",), string_literal=False):
     return Mutant(id, "src/a.ts", line, col, end_line or line, col + 9, mutator, original, replacement,
-                  status, covered, ())
+                  status, covered, (), string_literal=string_literal)
 
 
 def run(mutants, gaps=(), pattern=""):
@@ -61,15 +61,25 @@ def test_no_coverage_on_a_covered_line_becomes_partial_coverage():
 
 
 def test_class_string_mutants_are_dismissed_not_reported():
-    out = run([m("1", 10, S, mutator="StringLiteral", original='"h-4 w-4"', replacement='""')],
+    out = run([m("1", 10, S, mutator="StringLiteral", original='"h-4 w-4"', replacement='""', string_literal=True)],
               pattern=DEFAULT_CLASS_STRING_PATTERN)
     assert out.findings == [] and out.tally.dismissed == 1
     assert out.dismissed == [Dismissed("CM-MUT", "src/a.ts", 10, "class-string mutant", '`"h-4 w-4"` → `""`', "stryker")]
 
 
 def test_an_empty_pattern_turns_the_filter_off():
-    out = run([m("1", 10, S, mutator="StringLiteral", original='"h-4"', replacement='""')], pattern="")
+    out = run([m("1", 10, S, mutator="StringLiteral", original='"h-4"', replacement='""', string_literal=True)],
+              pattern="")
     assert [f.rule for f in out.findings] == ["CM-MUT"]
+
+
+def test_the_class_string_filter_reads_the_adapters_flag_not_the_mutator_name():
+    # Only the adapter knows its tool's names: a string-literal mutant is whatever it flags as one.
+    flagged = m("1", 10, S, mutator="StringMutation", original='"h-4 w-4"', replacement='""', string_literal=True)
+    unflagged = m("2", 11, S, mutator="StringLiteral", original='"h-4 w-4"', replacement='""')
+    out = run([flagged, unflagged], pattern=DEFAULT_CLASS_STRING_PATTERN)
+    assert [d.line for d in out.dismissed] == [10]
+    assert [(f.rule, f.location.start_line) for f in out.findings] == [("CM-MUT", 11)]
 
 
 def test_mutant_text_is_collapsed_and_cut():

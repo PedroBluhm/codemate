@@ -218,7 +218,7 @@ def test_one_outcome_per_batch(tmp_path, fake):
 
 def test_a_batch_carries_its_dismissed_class_strings(tmp_path, fake):
     css = Mutant("m1", "src/a.ts", 1, 3, 1, 12, "StringLiteral", '"flex gap-2"', '""',
-                 MutantStatus.SURVIVED, (), ())
+                 MutantStatus.SURVIVED, (), (), string_literal=True)
     fake.results = {1: BatchResult([css], "raw/b1.json")}
     started, batch_outcome, final = _run(_ctx(tmp_path, changed={"src/a.ts": {1}}))
     assert batch_outcome.status.batches == {"total": 1, "done": 1, "failed": 0}

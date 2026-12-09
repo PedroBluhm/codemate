@@ -356,7 +356,8 @@ def _vitest_covers_b() -> FakeExecutor:
 
 
 def _b_mutant(id: str, status: MutantStatus, mutator: str = "ArithmeticOperator", original: str = "x + 2") -> Mutant:
-    return Mutant(id, "b.ts", 2, 10, 2, 15, mutator, original, "x - 2", status, (), ())
+    string_literal = mutator == "StringLiteral"  # what the Stryker adapter flags
+    return Mutant(id, "b.ts", 2, 10, 2, 15, mutator, original, "x - 2", status, (), (), string_literal=string_literal)
 
 
 @pytest.fixture

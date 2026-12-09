@@ -136,7 +136,7 @@ def mutation_findings(
     uncovered: dict[tuple[str, int], list[Mutant]] = defaultdict(list)
 
     for m in mutants:
-        if class_pattern and m.mutator == "StringLiteral" and re.match(class_pattern, m.original):
+        if class_pattern and m.string_literal and re.match(class_pattern, m.original):
             tally.dismissed += 1
             if m.status in (MutantStatus.SURVIVED, MutantStatus.NO_COVERAGE):
                 out.dismissed.append(
