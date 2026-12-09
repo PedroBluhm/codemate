@@ -113,6 +113,8 @@ class PhaseStatus:
     reason: str | None = None
     tool_version: str | None = None
     duration_s: float | None = None
+    # A root is its path *and* its language: a TypeScript and a Python root can share a directory.
+    language: str | None = None
 
 
 @dataclass

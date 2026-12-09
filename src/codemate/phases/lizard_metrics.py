@@ -151,7 +151,8 @@ def run_lizard(ctx: PhaseContext, rf: RootFiles) -> list[PhaseOutcome]:
 
     def status(phase: int) -> PhaseStatus:
         return PhaseStatus(
-            phase, rf.root.path, "lizard", "ran", reason, tool_version, duration
-        )
+            phase, rf.root.path, "lizard", "ran", reason, tool_version, duration,
+            language=rf.root.language,
+        )  # fmt: skip
 
     return [PhaseOutcome(status(0), phase0), PhaseOutcome(status(3), phase3)]

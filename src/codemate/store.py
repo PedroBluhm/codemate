@@ -42,10 +42,10 @@ class RunHandle:
     def update_phase(self, status: PhaseStatus) -> None:
         with self._lock:
             info = self.read_info()
-            key = (status.phase, status.root, status.tool)
+            key = (status.phase, status.root, status.language, status.tool)
             phases = list(info.phases)
             for i, p in enumerate(phases):
-                if (p.phase, p.root, p.tool) == key:
+                if (p.phase, p.root, p.language, p.tool) == key:
                     phases[i] = status
                     break
             else:

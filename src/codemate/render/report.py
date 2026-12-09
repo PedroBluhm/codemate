@@ -13,6 +13,7 @@ from codemate.model import (
     Annotation,
     Finding,
     Location,
+    PhaseStatus,
     Scope,
     Severity,
     sort_key,
@@ -203,6 +204,11 @@ def _root_label(root: dict) -> str:
     return f"{path} ({language})" if language else path
 
 
+def _phase_row(p: PhaseStatus) -> PhaseRow:
+    root = _root_label({"path": p.root, "language": p.language})
+    return PhaseRow(p.phase, PHASE_TITLES.get(p.phase, ""), root, p.tool, p.status, p.reason or "")
+
+
 def build_view(handle: RunHandle) -> ReportView:
     info = handle.read_info()
     annotations = handle.read_annotations()
@@ -243,13 +249,7 @@ def build_view(handle: RunHandle) -> ReportView:
         )
         for phase in _PHASES
     ]
-    skipped = [
-        PhaseRow(
-            p.phase, PHASE_TITLES.get(p.phase, ""), p.root or ".", p.tool, p.status, p.reason or ""
-        )
-        for p in info.phases
-        if p.status in ("skipped", "failed")
-    ]
+    skipped = [_phase_row(p) for p in info.phases if p.status in ("skipped", "failed")]
     dismissed = [e for _, e in sorted(dismissed_pairs, key=_order)]
     return ReportView(
         repo=handle.dir.resolve().parents[2].name,
@@ -260,13 +260,7 @@ def build_view(handle: RunHandle) -> ReportView:
         head_sha=info.head_sha,
         dirty=info.dirty,
         roots=[_root_label(r) for r in info.roots],
-        phases=[
-            PhaseRow(
-                p.phase, PHASE_TITLES.get(p.phase, ""), p.root or ".", p.tool, p.status,
-                p.reason or "",
-            )
-            for p in info.phases
-        ],
+        phases=[_phase_row(p) for p in info.phases],
         rows=rows,
         totals=totals,
         worst_files=[WorstFile(file, weights[file], per_file[file]) for file in worst],

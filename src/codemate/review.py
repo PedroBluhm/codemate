@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -32,7 +33,10 @@ _PLACEHOLDERS = {
     2: "needs phase 1",
     5: "N+1 arrives in M6",
 }
-_Key = tuple[int, str | None, str]
+# (phase, root path, root language, tool): one status in run.json.
+_Key = tuple[int, str | None, str | None, str]
+# The statuses a unit of work settles, and the work.
+_Task = tuple[list[_Key], Callable[[], list[PhaseOutcome]]]
 
 
 @dataclass
@@ -44,31 +48,46 @@ class ReviewOptions:
 
 
 def _status(key: _Key, status: str, reason: str | None = None) -> PhaseStatus:
-    phase, root, tool = key
-    return PhaseStatus(phase, root, tool, status, reason)  # type: ignore[arg-type]
+    phase, root, language, tool = key
+    return PhaseStatus(phase, root, tool, status, reason, language=language)  # type: ignore[arg-type]
 
 
-def _root_keys(rf: RootFiles) -> list[_Key]:
-    path = rf.root.path
-    lint_tool = ADAPTERS[rf.root.language].linter.tool
+def _root_tasks(ctx: PhaseContext, rf: RootFiles) -> list[_Task]:
+    """The work for one root, in phase order; each task names the statuses it settles."""
+    root = rf.root
+
+    def key(phase: int, tool: str) -> _Key:
+        return (phase, root.path, root.language, tool)
+
+    lint_tool = ADAPTERS[root.language].linter.tool
     return [
-        (0, path, "lizard"), (3, path, "lizard"), (3, path, "jscpd"),
-        (4, path, "coverage"), (4, path, lint_tool),
-    ]  # fmt: skip
+        ([key(0, "lizard"), key(3, "lizard")], lambda: run_lizard(ctx, rf)),
+        ([key(3, "jscpd")], lambda: [run_jscpd(ctx, rf)]),
+        ([key(4, "coverage")], lambda: _coverage_task(ctx, rf)),
+        ([key(4, lint_tool)], lambda: [run_lint(ctx, rf)]),
+    ]
 
 
 class _Recorder:
-    """Thread-safe sink that turns phase results into statuses and findings in the run."""
+    """Thread-safe sink that turns phase results into statuses and findings in the run.
+
+    A finding id is written once: roots sharing a directory both run jscpd over it.
+    """
 
     def __init__(self, run: RunHandle, enabled: set[int]) -> None:
         self.run = run
         self.enabled = enabled
+        self._seen: set[str] = set()
+        self._lock = threading.Lock()
 
     def record(self, outcomes: list[PhaseOutcome]) -> None:
         for outcome in outcomes:
             if outcome.status.phase not in self.enabled:
                 continue
-            self.run.append_findings(outcome.findings)
+            with self._lock:
+                fresh = [f for f in outcome.findings if f.id not in self._seen]
+                self._seen.update(f.id for f in fresh)
+            self.run.append_findings(fresh)
             self.run.update_phase(outcome.status)
 
     def guarded(self, keys: list[_Key], fn: Callable[[], list[PhaseOutcome]]) -> None:
@@ -134,13 +153,13 @@ def review(
     )
     run = store.create_run(info)
     run.write_json("changes.json", changes.to_dict())
+    ctx = PhaseContext(repo, run, config, changes, executor or SubprocessExecutor(), jobs)
+    tasks = [task for rf in found.roots for task in _root_tasks(ctx, rf)]
 
     # Register every status up front: disabled ones are final, the rest start pending.
-    registry: list[_Key] = []
-    for rf in found.roots:
-        registry += _root_keys(rf)
+    registry: list[_Key] = [key for keys, _ in tasks for key in keys]
     if not found.roots:
-        registry += [(n, None, "codemate") for n in (0, 3, 4)]
+        registry += [(n, None, None, "codemate") for n in (0, 3, 4)]
     statuses: dict[_Key, PhaseStatus] = {}
     for key in registry:
         if key[0] not in enabled:
@@ -150,38 +169,20 @@ def review(
         else:
             statuses[key] = _status(key, "pending")
     if found.orphans:
-        key = (0, None, "codemate")
+        key = (0, None, None, "codemate")
         reason = "no project manifest for: " + ", ".join(found.orphans)
         statuses[key] = _status(key, "skipped", reason if 0 in enabled else "disabled")
     for phase, reason in _PLACEHOLDERS.items():
-        key = (phase, None, "codemate")
+        key = (phase, None, None, "codemate")
         statuses[key] = _status(key, "skipped", reason)
     info.phases = list(statuses.values())
     run.write_info(info)
 
     rec = _Recorder(run, enabled)
-    ctx = PhaseContext(repo, run, config, changes, executor or SubprocessExecutor(), jobs)
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        for rf in found.roots:
-            path = rf.root.path
-            lint_tool = ADAPTERS[rf.root.language].linter.tool
-            if 4 in enabled:
-                pool.submit(
-                    rec.guarded, [(4, path, "coverage")],
-                    lambda rf=rf: _coverage_task(ctx, rf),
-                )  # fmt: skip
-                pool.submit(
-                    rec.guarded, [(4, path, lint_tool)], lambda rf=rf: [run_lint(ctx, rf)]
-                )
-            if 3 in enabled:
-                pool.submit(
-                    rec.guarded, [(3, path, "jscpd")], lambda rf=rf: [run_jscpd(ctx, rf)]
-                )
-            if 0 in enabled or 3 in enabled:
-                pool.submit(
-                    rec.guarded, [(0, path, "lizard"), (3, path, "lizard")],
-                    lambda rf=rf: run_lizard(ctx, rf),
-                )  # fmt: skip
+        for keys, fn in tasks:
+            if any(key[0] in enabled for key in keys):
+                pool.submit(rec.guarded, keys, fn)
 
     info = run.read_info()
     info.state = "ended"

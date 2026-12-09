@@ -18,7 +18,7 @@ from codemate.model import (
 )
 from codemate.phases.base import PhaseContext, PhaseOutcome
 from codemate.scope.git import ChangeSet, classify
-from codemate.scope.roots import RootFiles
+from codemate.scope.roots import RootFiles, language_of
 
 JSCPD_TIMEOUT_S = 600
 _ALWAYS_IGNORED = ("**/node_modules/**", "**/.venv/**", "**/dist/**", "**/.codemate/**")
@@ -95,7 +95,9 @@ def duplicate_findings(
         else:
             located = _changed_side(d, changes)
         if located is not None:
-            findings.append(_finding(d, *located, language, changes))
+            # By file, not root: two roots in one directory both scan it and must agree.
+            lang = language_of(located[0].file) or language
+            findings.append(_finding(d, *located, lang, changes))
     return findings
 
 
@@ -113,11 +115,13 @@ def run_jscpd(ctx: PhaseContext, rf: RootFiles) -> PhaseOutcome:
     root_dir = ctx.repo / root.path
 
     def outcome(status: str, reason: str | None = None, findings: list[Finding] | None = None):
-        ps = PhaseStatus(3, root.path, "jscpd", status, reason, None, time.monotonic() - started)
+        ps = PhaseStatus(
+            3, root.path, "jscpd", status, reason, None, time.monotonic() - started,
+            language=root.language,
+        )  # fmt: skip
         return PhaseOutcome(ps, findings or [])
 
-    slug = root.path.replace("/", "__") or "root"
-    out_dir = ctx.run.raw_dir("jscpd", slug)
+    out_dir = ctx.run.raw_dir("jscpd", root.slug)
     ignore = ",".join([*ctx.config.ignore, *_ALWAYS_IGNORED])
     cmd = [
         "npx", "--yes", "jscpd@4", "--silent", "--reporters", "json",

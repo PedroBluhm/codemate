@@ -57,7 +57,10 @@ def run_lint(ctx: PhaseContext, rf: RootFiles) -> PhaseOutcome:
     where = root.path or "."
 
     def outcome(status: str, reason: str | None = None, findings: list[Finding] | None = None):
-        ps = PhaseStatus(4, root.path, linter.tool, status, reason, None, time.monotonic() - started)
+        ps = PhaseStatus(
+            4, root.path, linter.tool, status, reason, None, time.monotonic() - started,
+            language=root.language,
+        )  # fmt: skip
         return PhaseOutcome(ps, findings or [])
 
     if not linter.has_config(root_dir):

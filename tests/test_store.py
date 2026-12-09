@@ -166,3 +166,12 @@ def test_create_run_restores_a_missing_ignore_file_and_keeps_an_existing_one(tmp
     ignore.write_text("runs/\n", encoding="utf-8")
     store.create_run(make_info(id="r3"))
     assert ignore.read_text(encoding="utf-8") == "runs/\n"
+
+
+def test_update_phase_keeps_roots_of_different_languages_apart(tmp_path):
+    h = RunStore(tmp_path).create_run(make_info())
+    h.update_phase(PhaseStatus(0, "", "lizard", "running", language="python"))
+    h.update_phase(PhaseStatus(0, "", "lizard", "running", language="typescript"))
+    h.update_phase(PhaseStatus(0, "", "lizard", "ran", language="python"))
+    phases = h.read_info().phases
+    assert [(p.language, p.status) for p in phases] == [("python", "ran"), ("typescript", "running")]

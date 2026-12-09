@@ -49,7 +49,8 @@ def _first_line(*texts: str) -> str:
 def _cache_key(root: ProjectRoot, head_sha: str, files: list[str], ov: TestOverride | None) -> str:
     override = [ov.command, ov.files, ov.python, ov.build] if ov is not None else None
     payload = json.dumps(
-        [root.path, head_sha, root.test_runner, sorted(files), override], sort_keys=True
+        [root.path, root.language, head_sha, root.test_runner, sorted(files), override],
+        sort_keys=True,
     )
     return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:12]
 
@@ -110,7 +111,10 @@ def run_coverage(ctx: PhaseContext, root: ProjectRoot) -> CoverageResult:
     started = time.monotonic()
 
     def result(status: str, reason: str | None = None, cov=None, tmap=None) -> CoverageResult:
-        ps = PhaseStatus(4, root.path, "coverage", status, reason, None, time.monotonic() - started)
+        ps = PhaseStatus(
+            4, root.path, "coverage", status, reason, None, time.monotonic() - started,
+            language=root.language,
+        )  # fmt: skip
         return CoverageResult(ps, cov or {}, tmap or {})
 
     ov = ctx.config.tests.get(root.path)
@@ -134,10 +138,9 @@ def run_coverage(ctx: PhaseContext, root: ProjectRoot) -> CoverageResult:
             detail = _first_line(built.stderr, built.stdout) or f"exit code {built.returncode}"
             return result("failed", f"build failed: {detail}")
 
-    slug = root.path.replace("/", "__") or "root"
     runs: list[_Run] = []
     for i, test_file in enumerate(files):
-        out_dir = ctx.run.raw_dir("coverage", slug, str(i))
+        out_dir = ctx.run.raw_dir("coverage", root.slug, str(i))
         cmd = adapter.coverage_command(ctx.repo, root, test_file, out_dir, ov)
         runs.append(_Run(test_file, cmd, adapter.lcov_path(out_dir), adapter.coverage_env(out_dir)))
 

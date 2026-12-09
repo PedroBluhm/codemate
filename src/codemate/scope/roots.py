@@ -29,6 +29,11 @@ class ProjectRoot:
     language: Language
     test_runner: TestRunner
 
+    @property
+    def slug(self) -> str:
+        """The root's identity (path and language) as one directory name, for raw tool output."""
+        return f"{self.path.replace('/', '__') or 'root'}-{self.language}"
+
 
 @dataclass
 class RootFiles:

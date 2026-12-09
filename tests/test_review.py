@@ -197,3 +197,74 @@ def test_cli_review_outside_a_git_repo_exits_2(tmp_path, capsys, kind, message):
     assert main(["review", "--repo", str(target)]) == 2
     assert message in capsys.readouterr().err
     assert not (tmp_path / ".codemate").exists()
+
+
+def _write_lcov(directory: Path, source: str, hits: dict[int, int]) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    body = "".join(f"DA:{n},{c}\n" for n, c in hits.items())
+    (directory / "lcov.info").write_text(f"SF:{source}\n{body}end_of_record\n", encoding="utf-8")
+
+
+def _two_language_root_executor() -> FakeExecutor:
+    def pytest_run(cmd, cwd):
+        out = next(a for a in cmd if a.startswith("--cov-report=lcov:")).split(":", 1)[1]
+        _write_lcov(Path(out).parent, "a.py", {1: 1, 2: 0})
+        return CompletedCommand(0, "", "", 0.0)
+
+    def vitest_run(cmd, cwd):
+        out = next(a for a in cmd if a.startswith("--coverage.reportsDirectory="))
+        _write_lcov(Path(out.split("=", 1)[1]), "b.ts", {1: 1, 2: 0, 3: 1})
+        return CompletedCommand(0, "", "", 0.0)
+
+    def jscpd_run(cmd, cwd):
+        out = Path(cmd[cmd.index("--output") + 1])
+        pair = {
+            "firstFile": {"name": "a.py", "start": 1, "end": 2},
+            "secondFile": {"name": "b.ts", "start": 1, "end": 3},
+            "lines": 2, "tokens": 60,
+        }
+        (out / "jscpd-report.json").write_text(json.dumps({"duplicates": [pair]}), encoding="utf-8")
+        return CompletedCommand(0, "", "", 0.0)
+
+    return FakeExecutor([
+        (lambda cmd: "pytest" in cmd, pytest_run),
+        (lambda cmd: "vitest" in cmd, vitest_run),
+        (lambda cmd: "jscpd@4" in cmd, jscpd_run),
+    ])
+
+
+def test_python_and_typescript_roots_in_one_directory_stay_apart(tmp_path):
+    from tests.helpers import make_repo
+
+    base = {
+        "pyproject.toml": "[project]\nname = 'x'\n",
+        "package.json": json.dumps({"devDependencies": {"vitest": "1"}}),
+        "a.py": "def f(x):\n    return x + 1\n",
+        "tests/test_a.py": "def test_f():\n    pass\n",
+        "b.ts": "export function f(x: number): number {\n  return x + 1;\n}\n",
+        "b.test.ts": "export {};\n",
+    }
+    head = {"a.py": "def f(x):\n    return x + 2\n",
+            "b.ts": "export function f(x: number): number {\n  return x + 2;\n}\n"}
+    repo = make_repo(tmp_path, base, head)
+    fake = _two_language_root_executor()
+    h = review(repo, ReviewOptions(), executor=fake)
+
+    info = h.read_info()
+    assert [(r["path"], r["language"]) for r in info.roots] == [("", "python"), ("", "typescript")]
+    for phase, tool in [(0, "lizard"), (3, "lizard"), (3, "jscpd"), (4, "coverage")]:
+        rows = [p for p in info.phases if (p.phase, p.tool) == (phase, tool)]
+        assert sorted(p.language for p in rows) == ["python", "typescript"], (phase, tool, rows)
+        assert all(p.root == "" and p.status == "ran" for p in rows), rows
+    for kind in ("coverage", "jscpd"):
+        assert len(list((h.dir / "raw" / kind).iterdir())) == 2, kind
+
+    findings = h.read_findings()
+    ids = [f.id for f in findings]
+    assert len(ids) == len(set(ids)), ids
+    assert {f.location.file for f in findings if f.rule == "CM-COV"} == {"a.py", "b.ts"}
+    [dup] = [f for f in findings if f.rule == "CM-DUP"]
+    assert dup.location.file == "a.py" and dup.language == "python"
+
+    md = (h.dir / "report.md").read_text(encoding="utf-8")
+    assert "| . (python) | coverage | ran |" in md and "| . (typescript) | coverage | ran |" in md
