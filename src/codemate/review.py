@@ -163,7 +163,7 @@ def _register(run: RunHandle, info: RunInfo, tasks: list[_Task], found: RootsRes
     elif 1 not in enabled:
         statuses[_AGENT] = _status(_AGENT, "skipped", "needs phase 1")
     else:
-        statuses[_AGENT] = _status(_AGENT, "pending")  # settled by _end, once phase 1 is over
+        statuses[_AGENT] = _status(_AGENT, "pending")  # settled by _settle, once phase 1 is over
     for phase, reason in _PLACEHOLDERS.items():
         key = (phase, None, None, "codemate")
         statuses[key] = _status(key, "skipped", reason)
@@ -197,22 +197,47 @@ def _settle_agent_phase(phases: list[PhaseStatus]) -> None:
                 p.status, p.reason = "skipped", "phase 1 did not run"
 
 
-def _end(run: RunHandle, reasons: dict[_Key, str], default: str = "phase did not finish") -> None:
-    """Mark the run ended; a status still pending or running never finished, so it failed."""
+_DID_NOT_FINISH = "phase did not finish"
+
+
+def _settle(run: RunHandle, reasons: dict[_Key, str], default: str = _DID_NOT_FINISH) -> None:
+    """Make every status final: one still pending or running never finished, so it failed."""
     info = run.read_info()
     _settle_agent_phase(info.phases)
     for p in info.phases:
         if p.status in ("pending", "running"):
             p.status = "failed"
             p.reason = reasons.get(_key(p), default)
+    run.write_info(info)
+
+
+def _mark_ended(run: RunHandle) -> None:
+    info = run.read_info()
     info.state = "ended"
     run.write_info(info)
 
 
+def _end(run: RunHandle, reasons: dict[_Key, str]) -> None:
+    """End a run that never got far enough to render a report."""
+    _settle(run, reasons)
+    _mark_ended(run)
+
+
+def _finish(run: RunHandle, reasons: dict[_Key, str], default: str = _DID_NOT_FINISH) -> None:
+    """Settle the statuses, render the report, then mark the run ended, also when rendering fails.
+
+    ``ended`` comes last: a reader that sees it (``status``, ``findings --wait``) finds the report.
+    """
+    try:
+        _settle(run, reasons, default)
+        render_reports(run)
+    finally:
+        _mark_ended(run)
+
+
 def abandon_run(run: RunHandle, reason: str) -> None:
     """End a prepared run whose engine never ran it: each unfinished status fails with ``reason``."""
-    _end(run, {}, reason)
-    render_reports(run)
+    _finish(run, {}, reason)
 
 
 @dataclass
@@ -283,7 +308,7 @@ def prepare_review(repo: Path, opts: ReviewOptions) -> PreparedRun:
 
 
 def execute_review(prepared: PreparedRun, executor: CommandExecutor | None = None) -> RunHandle:
-    """Run the prepared run's phases under a heartbeat, end the run whatever fails, and render it."""
+    """Run the prepared run's phases under a heartbeat, render the report and end the run, whatever fails."""
     run = prepared.run
     crashed: dict[_Key, str] = {}
     try:
@@ -295,8 +320,7 @@ def execute_review(prepared: PreparedRun, executor: CommandExecutor | None = Non
             enabled = prepared.config.phases_enabled
             crashed = _run_tasks(_Recorder(run, enabled), _tasks(ctx, prepared.found), prepared.jobs)
     finally:
-        _end(run, crashed)
-    render_reports(run)
+        _finish(run, crashed)
     return run
 
 

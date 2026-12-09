@@ -10,11 +10,18 @@ from pathlib import Path
 import pytest
 
 from codemate import engine
+from codemate import review as review_module
 from codemate.cli import build_parser, main
 from codemate.engine import Heartbeat, run_state, spawn_engine
-from codemate.review import ReviewOptions, load_prepared, prepare_review
+from codemate.review import (
+    ReviewOptions,
+    abandon_run,
+    load_prepared,
+    prepare_review,
+    review,
+)
 from codemate.store import RunHandle, RunStore
-from tests.helpers import make_fixture_repo, new_run_in
+from tests.helpers import FakeExecutor, make_fixture_repo, new_run_in
 
 # A reviewed repo's top-level modules that would shadow the stdlib if the engine had the repo on sys.path.
 _SHADOWS = {name: f"raise SystemExit('the engine imported the repo {name}')\n" for name in ("token.py", "queue.py")}
@@ -231,3 +238,52 @@ def test_an_engine_that_cannot_even_read_its_run_exits_1(tmp_path, monkeypatch, 
     assert err[0] == "the engine could not load the run: ValueError: damaged"
     assert err[1].startswith("could not end the run and render its report: JSONDecodeError")
     assert (run.dir / "run.json").read_text(encoding="utf-8") == "{not json"
+
+
+# -- the end of a run: statuses, then the report, then "ended" ------------------------
+
+
+def _review_ends(repo):
+    review(repo, ReviewOptions(phases={0}), executor=FakeExecutor())
+
+
+def _abandon_ends(repo):
+    abandon_run(prepare_review(repo, ReviewOptions(phases={0})).run, "the engine did not start: OSError: x")
+
+
+_ENDINGS = pytest.mark.parametrize("finish", [_review_ends, _abandon_ends], ids=["execute_review", "abandon_run"])
+
+
+@_ENDINGS
+def test_a_run_reads_running_until_its_report_is_rendered(tmp_path, monkeypatch, finish):
+    repo = make_fixture_repo("py-pytest", tmp_path)
+    seen = []
+
+    def render(handle):
+        info = handle.read_info()
+        seen.append((info.state, sorted({p.status for p in info.phases})))
+        return real_render(handle)
+
+    real_render = review_module.render_reports
+    monkeypatch.setattr(review_module, "render_reports", render)
+    finish(repo)
+    run = RunStore(repo).resolve()
+    [(state, statuses)] = seen
+    assert state == "running"  # a reader that sees "ended" always finds the report
+    assert not {"pending", "running"} & set(statuses)  # the report shows only final statuses
+    assert run.read_info().state == "ended" and (run.dir / "report.md").is_file()
+
+
+@_ENDINGS
+def test_a_render_failure_still_ends_the_run(tmp_path, monkeypatch, finish):
+    repo = make_fixture_repo("py-pytest", tmp_path)
+
+    def broken(handle):
+        raise RuntimeError("render broke")
+
+    monkeypatch.setattr(review_module, "render_reports", broken)
+    with pytest.raises(RuntimeError, match="render broke"):
+        finish(repo)
+    info = RunStore(repo).resolve().read_info()
+    assert info.state == "ended"
+    assert not [p for p in info.phases if p.status in ("pending", "running")]
