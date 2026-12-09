@@ -7,11 +7,14 @@ from pathlib import Path
 
 import pytest
 
+from codemate.adapters import ADAPTERS
+from codemate.adapters.mutation import BatchResult, Mutant, MutantStatus
 from codemate.cli import main
 from codemate.exec import CompletedCommand, SubprocessExecutor
 from codemate.review import ReviewOptions, review
 from codemate.store import RunStore
-from tests.helpers import FakeExecutor, make_fixture_repo, npm_ci_or_skip
+from tests.helpers import FakeExecutor, make_fixture_repo, make_repo, npm_ci_or_skip
+from tests.test_pipeline import FakeMutator
 
 RUFF = json.loads((Path(__file__).parent / "data" / "ruff.json").read_text(encoding="utf-8"))
 
@@ -67,10 +70,9 @@ def test_placeholder_phases_are_skipped_with_reasons(tmp_path):
     repo = make_fixture_repo("py-pytest", tmp_path)
     h = review(repo, ReviewOptions(), executor=_fake_all_ok())
     statuses = _statuses(h)
-    expected = {1: "mutation testing arrives in M2", 2: "needs phase 1", 5: "N+1 arrives in M6"}
-    for phase, reason in expected.items():
-        s = statuses[(phase, "codemate")]
-        assert (s.status, s.reason, s.root) == ("skipped", reason, None)
+    s = statuses[(5, "codemate")]
+    assert (s.status, s.reason, s.root) == ("skipped", "N+1 arrives in M6", None)
+    assert (1, "codemate") not in statuses and (2, "codemate") not in statuses  # real statuses now
 
 
 def test_disabled_phases_are_skipped_and_not_run(tmp_path):
@@ -79,7 +81,7 @@ def test_disabled_phases_are_skipped_and_not_run(tmp_path):
     h = review(repo, ReviewOptions(phases={0}), executor=fake)
     statuses = _statuses(h)
     assert statuses[(0, "lizard")].status == "ran"
-    for key in [(3, "lizard"), (3, "jscpd"), (4, "coverage"), (4, "ruff")]:
+    for key in [(1, "mutmut"), (2, "agent"), (3, "lizard"), (3, "jscpd"), (4, "coverage"), (4, "ruff")]:
         assert (statuses[key].status, statuses[key].reason) == ("skipped", "disabled")
     assert fake.calls == []
     assert {f.phase for f in h.read_findings()} == {0}
@@ -90,8 +92,10 @@ def test_no_roots_records_placeholders(tmp_path):
     (repo / "notes.txt").write_text("x\n", encoding="utf-8")
     h = review(repo, ReviewOptions(base="HEAD"), executor=_fake_all_ok())
     statuses = _statuses(h)
-    for phase, tool in [(0, "codemate"), (3, "codemate"), (4, "codemate")]:
+    for phase, tool in [(0, "codemate"), (1, "codemate"), (3, "codemate"), (4, "codemate")]:
         assert statuses[(phase, tool)].reason == "no files to review"
+    agent = statuses[(2, "agent")]
+    assert (agent.status, agent.reason) == ("skipped", "phase 1 did not run")
 
 
 def test_orphans_are_recorded_under_phase_0(tmp_path):
@@ -280,7 +284,9 @@ def test_a_failure_while_recording_fails_the_phase_and_still_ends_the_run(tmp_pa
     monkeypatch.setattr("codemate.review._Recorder.record", broken)
     h = review(repo, ReviewOptions(phases={0, 3}), executor=_fake_all_ok())
     states = _phase_states(h)
-    assert {(phase, status) for phase, status, _ in states} == {(0, "failed"), (3, "failed"), (4, "skipped")}
+    assert {(phase, status) for phase, status, _ in states} == {
+        (0, "failed"), (1, "skipped"), (3, "failed"), (4, "skipped"),
+    }
     assert all(reason == "OSError: disk full" for _, status, reason in states if status == "failed")
     assert h.read_info().state == "ended" and (h.dir / "report.md").exists()
 
@@ -323,3 +329,105 @@ def test_config_jobs_below_one_exits_2_before_any_run(tmp_path, capsys):
     (repo / "codemate.toml").write_text("jobs = 0\n", encoding="utf-8")
     assert main(["review", "--repo", str(repo)]) == 2
     assert "jobs" in capsys.readouterr().err and not (repo / ".codemate").exists()
+
+
+# -- phase 1 (mutation) and phase 2 (agent triage) ---------------------------------------------
+
+_B_TS = "export function f(x: number): number {\n  return x + 1;\n}\n"
+
+
+def _ts_repo(tmp_path: Path) -> Path:
+    """A vitest root whose only change is line 2 of b.ts."""
+    base = {
+        "package.json": json.dumps({"devDependencies": {"vitest": "1"}}),
+        "b.ts": _B_TS,
+        "b.test.ts": "export {};\n",
+    }
+    return make_repo(tmp_path, base, {"b.ts": _B_TS.replace("x + 1", "x + 2")})
+
+
+def _vitest_covers_b() -> FakeExecutor:
+    def vitest_run(cmd, cwd):
+        out = next(a for a in cmd if a.startswith("--coverage.reportsDirectory="))
+        _write_lcov(Path(out.split("=", 1)[1]), "b.ts", {1: 1, 2: 1, 3: 1})
+        return CompletedCommand(0, "", "", 0.0)
+
+    return FakeExecutor([(lambda cmd: "vitest" in cmd, vitest_run)])
+
+
+def _b_mutant(id: str, status: MutantStatus, mutator: str = "ArithmeticOperator", original: str = "x + 2") -> Mutant:
+    return Mutant(id, "b.ts", 2, 10, 2, 15, mutator, original, "x - 2", status, (), ())
+
+
+@pytest.fixture
+def fake_mutator(monkeypatch) -> FakeMutator:
+    fake = FakeMutator()
+    monkeypatch.setattr(ADAPTERS["typescript"], "mutator", fake)
+    return fake
+
+
+def test_review_records_cm_mut_and_settles_phase_2(tmp_path, fake_mutator):
+    css = _b_mutant("2", MutantStatus.SURVIVED, "StringLiteral", '"flex"')
+    fake_mutator.results = {1: BatchResult([_b_mutant("1", MutantStatus.SURVIVED), css], "raw/b1.json")}
+    h = review(_ts_repo(tmp_path), ReviewOptions(), executor=_vitest_covers_b())
+    statuses = _statuses(h)
+    assert statuses[(4, "coverage")].status == "ran"
+    mut = statuses[(1, "stryker")]
+    assert (mut.status, mut.batches, mut.tool_version) == ("ran", {"total": 1, "done": 1, "failed": 0}, "10.1.1")
+    agent = statuses[(2, "agent")]
+    assert (agent.status, agent.reason, agent.root) == ("ran", "surviving mutants are triaged by the agent", None)
+    [cm_mut] = [f for f in h.read_findings() if f.rule == "CM-MUT"]
+    assert (cm_mut.location.file, cm_mut.location.start_line) == ("b.ts", 2)
+    assert [(d.file, d.line, d.reason) for d in h.read_dismissed()] == [("b.ts", 2, "class-string mutant")]
+    assert [b.test_files for b in fake_mutator.batches] == [("b.test.ts",)]
+
+
+def test_phase_1_disabled_means_phase_2_needs_it(tmp_path, fake_mutator):
+    h = review(_ts_repo(tmp_path), ReviewOptions(phases={0, 2, 3, 4}), executor=_vitest_covers_b())
+    statuses = _statuses(h)
+    assert statuses[(4, "coverage")].status == "ran"
+    assert (statuses[(1, "stryker")].status, statuses[(1, "stryker")].reason) == ("skipped", "disabled")
+    assert (statuses[(2, "agent")].status, statuses[(2, "agent")].reason) == ("skipped", "needs phase 1")
+    assert fake_mutator.setup_calls == 0 and fake_mutator.calls == []
+
+
+def test_python_root_mutation_waits_for_m4(tmp_path):
+    repo = make_fixture_repo("py-pytest", tmp_path)
+    h = review(repo, ReviewOptions(), executor=_fake_all_ok())
+    statuses = _statuses(h)
+    mut = statuses[(1, "mutmut")]
+    assert (mut.status, mut.reason, mut.root, mut.language) == (
+        "skipped", "Python mutation testing arrives in M4", "", "python",
+    )
+    agent = statuses[(2, "agent")]
+    assert (agent.status, agent.reason) == ("skipped", "phase 1 did not run")
+
+
+@pytest.mark.parametrize(("phases", "kept"), [({1, 4}, True), ({1}, False)])
+def test_partial_coverage_finding_dropped_when_phase_4_disabled(tmp_path, fake_mutator, phases, kept):
+    unreached = _b_mutant("2", MutantStatus.NO_COVERAGE)  # on a line LCOV calls covered: a partial CM-COV
+    fake_mutator.results = {1: BatchResult([_b_mutant("1", MutantStatus.SURVIVED), unreached], "raw/b1.json")}
+    h = review(_ts_repo(tmp_path), ReviewOptions(phases=phases), executor=_vitest_covers_b())
+    assert _statuses(h)[(1, "stryker")].status == "ran"
+    assert sorted(f.rule for f in h.read_findings()) == (["CM-COV", "CM-MUT"] if kept else ["CM-MUT"])
+
+
+def test_a_mutator_setup_crash_fails_phase_1_only(tmp_path, fake_mutator):
+    fake_mutator.setup_error = OSError("disk full")
+    h = review(_ts_repo(tmp_path), ReviewOptions(), executor=_vitest_covers_b())
+    statuses = _statuses(h)
+    assert statuses[(4, "coverage")].status == "ran"
+    assert (statuses[(1, "stryker")].status, statuses[(1, "stryker")].reason) == ("failed", "OSError: disk full")
+    assert (statuses[(2, "agent")].status, statuses[(2, "agent")].reason) == ("skipped", "phase 1 did not run")
+    assert h.read_info().state == "ended"
+
+
+def test_a_crash_after_phase_1_started_fails_it_with_the_error(tmp_path, fake_mutator, monkeypatch):
+    def broken(*args, **kwargs):
+        raise ValueError("bad mutant")
+
+    monkeypatch.setattr("codemate.mutation.pipeline.mutation_findings", broken)
+    fake_mutator.results = {1: BatchResult([_b_mutant("1", MutantStatus.SURVIVED)], "raw/b1.json")}
+    h = review(_ts_repo(tmp_path), ReviewOptions(), executor=_vitest_covers_b())
+    s = _statuses(h)[(1, "stryker")]
+    assert (s.status, s.reason) == ("failed", "ValueError: bad mutant")
