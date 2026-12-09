@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -22,6 +23,7 @@ from codemate.adapters.stryker import (
     StrykerMutator,
     batch_config,
     parse_report,
+    sandbox_dir,
     stryker_error,
 )
 from codemate.config import load_config
@@ -114,7 +116,7 @@ def test_stryker_runs_one_batch_on_the_fixture(tmp_path):
     assert survivor.original == 'kind === "wholesale" && total > 1000'
     ignored = git(repo, "status", "--porcelain", "--ignored").splitlines()
     assert set(ignored) == {"!! .codemate/", "!! node_modules/"}
-    assert not (Path(tempfile.gettempdir()) / "codemate" / ctx.run.dir.name / "root-typescript" / "batch-1").exists()
+    assert not sandbox_dir(repo, ctx.run.dir.name, "root-typescript", 1).exists()
 
 
 def test_parse_report_maps_status_text_and_tests(tmp_path):
@@ -311,9 +313,11 @@ def test_setup_needs_vitest_reachable_from_the_repo_top(tmp_path):
         pytest.skip("a parent of the temp dir has node_modules/vitest")
     _package(repo / "apps" / "web", "vitest", "5.1.2")  # only the root's own copy: not reachable from the tools
     root = ProjectRoot("apps/web", "typescript", "vitest")
+    fake = FakeExecutor([(_npm_install, _install_ok)])
     with pytest.raises(MutatorUnavailable) as e:
-        StrykerMutator().setup(repo, root, FakeExecutor([(_npm_install, _install_ok)]))
+        StrykerMutator().setup(repo, root, fake)
     assert str(e.value).startswith("vitest is not in")
+    assert fake.calls == [] and not _tools(repo).exists()
 
 
 def test_node_runner_is_skipped_until_m3():
@@ -355,9 +359,20 @@ def test_run_batch_failure_reports_the_error_and_removes_the_sandbox(tmp_path):
     assert (result.mutants, result.raw_ref, result.error) == ([], None, "One or more tests failed in the initial test run")
     log = ctx.run.dir / "raw" / "mutation" / "root-typescript" / "batch-1.log"
     assert "One or more tests failed" in log.read_text(encoding="utf-8")
-    assert sandboxes == [Path(tempfile.gettempdir()) / "codemate" / ctx.run.dir.name / "root-typescript" / "batch-1"]
+    assert sandboxes == [sandbox_dir(repo, ctx.run.dir.name, "root-typescript", 1)]
     assert not sandboxes[0].exists()
-    assert not (Path(tempfile.gettempdir()) / "codemate" / ctx.run.dir.name).exists()
+    assert not sandboxes[0].parent.parent.exists()  # <run-id>-<digest>/ is pruned once empty
+    assert (Path(tempfile.gettempdir()) / "codemate").is_dir()  # ...but the cleanup stops at <tempdir>/codemate
+
+
+def test_sandbox_dir_differs_between_repos_with_the_same_run_id(tmp_path):
+    run_id = "2026-12-09T12-00-00Z"
+    first = sandbox_dir(tmp_path / "one" / "repo", run_id, "root-typescript", 3)
+    second = sandbox_dir(tmp_path / "two" / "repo", run_id, "root-typescript", 3)
+    assert first != second
+    digest = hashlib.sha1((tmp_path / "one" / "repo").absolute().as_posix().encode("utf-8")).hexdigest()[:8]
+    assert first == Path(tempfile.gettempdir()) / "codemate" / f"{run_id}-{digest}" / "root-typescript" / "batch-3"
+    assert sandbox_dir(tmp_path / "one" / "repo", run_id, "root-typescript", 3) == first
 
 
 def test_run_batch_without_a_report_is_an_error(tmp_path):

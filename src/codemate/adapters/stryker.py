@@ -1,6 +1,7 @@
 """Stryker 10 for TypeScript/JavaScript roots: find or install it, run one batch, read its JSON report."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -140,10 +141,24 @@ def _install(final: Path, runner_pkg: str, executor: CommandExecutor) -> None:
     _move_into_place(staging, final)
 
 
+def _sandboxes_top() -> Path:
+    return Path(tempfile.gettempdir()) / "codemate"
+
+
+def sandbox_dir(repo: Path, run_id: str, root_slug: str, batch_number: int) -> Path:
+    """Stryker's ``tempDirName`` for one batch, outside the repo.
+
+    Run ids are unique only within a repo, so a digest of the repo's path keeps two repos (or two
+    worktrees) whose runs start in the same second apart.
+    """
+    digest = hashlib.sha1(Path(os.path.abspath(repo)).as_posix().encode("utf-8")).hexdigest()[:8]
+    return _sandboxes_top() / f"{run_id}-{digest}" / root_slug / f"batch-{batch_number}"
+
+
 def _remove_sandbox(sandbox: Path) -> None:
-    """Delete a batch's sandbox, then its parents up to the temp dir while they are empty."""
+    """Delete a batch's sandbox, then its parents below ``<tempdir>/codemate`` while they are empty."""
     shutil.rmtree(sandbox, ignore_errors=True)
-    top = Path(tempfile.gettempdir())
+    top = _sandboxes_top()
     for parent in sandbox.parents:
         if parent == top:
             return
@@ -265,17 +280,18 @@ class StrykerMutator:
         own = _targets_stryker(repo, root, runner_pkg)
         if own is not None:
             return own
+        # Codemate's copy loads vitest from above <repo>/.codemate/tools: check before any download.
+        if runner == "vitest" and not _vitest_reachable(repo):
+            raise MutatorUnavailable(
+                "vitest is not in <repo>/node_modules, where Codemate's Stryker loads it from; add "
+                "@stryker-mutator/core and @stryker-mutator/vitest-runner 10 to this root's devDependencies"
+            )
         final = repo / ".codemate" / "tools" / f"stryker-{STRYKER_VERSION}-{runner}"
         core = final.joinpath(*_CORE)
         if not (core / "package.json").is_file():
             with _install_lock(final):
                 if not (core / "package.json").is_file():
                     _install(final, runner_pkg, executor)
-        if runner == "vitest" and not _vitest_reachable(repo):
-            raise MutatorUnavailable(
-                "vitest is not in <repo>/node_modules, where Codemate's Stryker loads it from; add "
-                "@stryker-mutator/core and @stryker-mutator/vitest-runner 10 to this root's devDependencies"
-            )
         return _tool(core, "codemate")
 
     def run_batch(
@@ -285,7 +301,7 @@ class StrykerMutator:
         name = f"batch-{batch.number}"
         raw = ctx.run.raw_dir("mutation", root.slug)
         config, report, log = raw / f"{name}.config.json", raw / f"{name}.json", raw / f"{name}.log"
-        sandbox = Path(tempfile.gettempdir()) / "codemate" / ctx.run.dir.name / root.slug / name
+        sandbox = sandbox_dir(ctx.repo, ctx.run.dir.name, root.slug, batch.number)
         root_dir = Path(ctx.repo) / root.path
         settings = batch_config(root.path, batch, root.test_runner, concurrency, sandbox, report)
         config.write_text(json.dumps(settings, indent=2), encoding="utf-8")
