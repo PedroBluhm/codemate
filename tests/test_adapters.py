@@ -30,7 +30,7 @@ def test_jest_node_and_pytest_command_shapes(tmp_path):
     out = tmp_path / "o"
     ts = ADAPTERS["typescript"]
     assert ts.coverage_command(tmp_path, ProjectRoot("", "typescript", "jest"), "a.test.ts", out, None) == [
-        "npx", "jest", "a.test.ts", "--coverage", "--coverageReporters=lcov",
+        "npx", "jest", "--runTestsByPath", "a.test.ts", "--coverage", "--coverageReporters=lcov",
         f"--coverageDirectory={out}",
     ]
     assert ts.coverage_command(tmp_path, ProjectRoot("", "typescript", "node"), "a.test.js", out, None) == [
@@ -61,6 +61,16 @@ def test_command_override_replaces_leading_tokens(tmp_path):
         tmp_path, ProjectRoot("", "python", "pytest"), "t.py", out, TestOverride(command="uv run pytest")
     )
     assert py[:4] == ["uv", "run", "pytest", "t.py"]
+
+
+def test_jest_runs_exactly_the_given_test_file_under_an_override(tmp_path):
+    # A bare jest argument is a regex: "test/a.test.js" would also run "legacy/test/a.test.js" and
+    # credit its coverage to the wrong file in the test map.
+    out = tmp_path / "o"
+    cmd = ADAPTERS["typescript"].coverage_command(
+        tmp_path, ProjectRoot("", "typescript", "jest"), "test/a.test.js", out, TestOverride(command="yarn jest")
+    )
+    assert cmd[:4] == ["yarn", "jest", "--runTestsByPath", "test/a.test.js"]
 
 
 def test_build_command_comes_from_override(tmp_path):

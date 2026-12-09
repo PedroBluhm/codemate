@@ -49,8 +49,9 @@ class TypeScriptAdapter:
                 f"--coverage.reportsDirectory={out_dir}",
             ]
         if runner == "jest":
+            # A bare argument is a regex over every test path, so it can pull in other test files.
             return [
-                *command_prefix(ov, ["npx", "jest"]), test_file,
+                *command_prefix(ov, ["npx", "jest"]), "--runTestsByPath", test_file,
                 "--coverage", "--coverageReporters=lcov", f"--coverageDirectory={out_dir}",
             ]
         return [
