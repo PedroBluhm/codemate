@@ -29,12 +29,21 @@ A phase whose tool is missing is recorded as failed or skipped in the run; the o
 
 ## Commands
 
+| Command | Purpose |
+|---|---|
+| `review` | create a run and run the phases; `--detach` runs the engine in the background |
+| `status` | the run's state and one line per phase |
+| `findings` | list findings; `--pending --wait SECONDS` waits for pending ones while a run is going |
+| `show` | the context bundle for one finding |
+| `annotate`, `add-finding` | record the agent's verdicts and findings |
+| `render` | re-render the report |
+
 All commands accept `--repo PATH` (default: current directory); any directory inside the repo works, as Codemate uses the git top level. Every command except `review` also accepts `--run ID` (default: `latest`). Usage and configuration errors, and a `--repo` that is not inside a git repository, print a message to stderr and exit with code 2.
 
 ### `codemate review`
 
 ```
-codemate review [--repo PATH] [--base REF] [--all] [--phases 0,3,4] [--jobs N]
+codemate review [--repo PATH] [--base REF] [--all] [--phases 0,3,4] [--jobs N] [--detach]
 ```
 
 Creates a run, runs the enabled phases per project root in parallel, writes the report, and prints the absolute run directory as the last line.
@@ -43,11 +52,20 @@ Creates a run, runs the enabled phases per project root in parallel, writes the 
 - `--all`: review every file instead of only the changed ones.
 - `--phases`: comma-separated phase numbers to run (default: all enabled).
 - `--jobs N`: parallel workers, 1 or more (default: `jobs` from config, else the CPU count).
+- `--detach`: start the engine in the background and return at once, printing the run directory as the last line. Follow the run with `codemate status` and `codemate findings --pending --wait`. Exit code 1 if the background engine could not start; the run is then ended with the reason.
+
+### `codemate status`
+
+```
+codemate status [--repo PATH] [--run ID]
+```
+
+The first line is `run <id>  <running|ended|stopped>`. Then one line per phase: `<phase>  <root label>  <tool>  <status>`, followed by `batches <done>/<total>[, <failed> failed]` for mutation phases and a reason when the phase was skipped or failed. A run is `stopped` when it is still marked running but its heartbeat is more than 30 s old (the engine died); `engine.log` in the run directory says why.
 
 ### `codemate findings`
 
 ```
-codemate findings [--run ID] [--pending] [--min-severity high|medium|low]
+codemate findings [--run ID] [--pending] [--min-severity high|medium|low] [--wait SECONDS]
 ```
 
 One line per finding, sorted by scope (changed lines, changed file, unchanged), then severity, file and line:
@@ -58,13 +76,23 @@ One line per finding, sorted by scope (changed lines, changed file, unchanged), 
 
 Fields are separated by two spaces; the title is last. `--pending` lists only tool findings that have no annotation yet, capped by the annotation budget, and ends with one footer line: `# <n> pending shown, <m> more beyond the annotation budget`, `# <n> pending`, or `# annotation budget used up (<max>)`.
 
+`--wait SECONDS` needs `--pending` and is clamped to 0-540. It returns as soon as pending findings exist, the budget is used up, or the run is no longer running. After the usual footer it adds `# run still going` while the run is running, or `# run stopped before it ended; see codemate status` when it is stopped; it adds nothing once the run has ended.
+
 ### `codemate show`
 
 ```
 codemate show <id> [--run ID]
 ```
 
-Prints the context bundle for one finding: a header `id  rule  severity  scope`, the title, `location: file:N[-M] (function)`, a numbered code excerpt (lines changed by the branch are marked with `> `), an `other location:` block with its own excerpt for `CM-DUP`, then `evidence:` followed by the tool evidence as indented JSON.
+Prints the context bundle for one finding: a header `id  rule  severity  scope`, the title, `location: file:N[-M] (function)`, a numbered code excerpt (lines changed by the branch are marked with `> `), an `other location:` block with its own excerpt for `CM-DUP`, then, for `CM-MUT` and for a `CM-COV` that carries mutants, a `mutants:` block, then `evidence:` followed by the tool evidence as indented JSON. A mutant entry looks like:
+
+```
+mutants:
+  #8 LogicalOperator at 14:7, covered by 1 test
+      - kind === "wholesale" && total > 1000
+      + kind === "wholesale" || total > 1000
+      tests: billing > classifies retail and wholesale
+```
 
 ### `codemate annotate`
 
@@ -125,18 +153,42 @@ build = "npm run build"        # build step before tests
 files = ["tests/unit/**/test_*.py"]  # restrict which test files run
 python = "C:/path/to/python"   # interpreter with pytest-cov
 
-[mutation]                     # reserved for M2
-parallel = true
+[tests."apps/web:typescript"]  # a key may be "<path>:<language>" when a root holds two languages
+command = "npx vitest run"
+
+[mutation]
+parallel = true                # false: one batch at a time, Stryker concurrency 1
 browser = false
+class_string_pattern = "..."   # see Mutation testing; "" disables the filter
 
 [nplusone]                     # reserved for M6
 command = "..."
 report = "..."
 ```
 
-The defaults shown are the real defaults except where a line is an example (`ignore`, `jobs`, `[tests]`, `[nplusone]`).
+The defaults shown are the real defaults except where a line is an example (`ignore`, `jobs`, `[tests]`, `class_string_pattern`, `[nplusone]`).
 
 Globs match the whole path, not a suffix: `ignore` patterns match repo-relative paths and `[tests] files` patterns match paths relative to the root, so write `**/` to match at any depth (`**/test_*.py`, not `test_*.py`).
+
+## Mutation testing
+
+Phases 1 and 2 mutate the lines a branch changed and report the mutants no test kills (`CM-MUT`). It runs for Vitest and Jest roots with Stryker 10.1.1, which needs Node 22 or newer.
+
+- **Which Stryker.** Codemate uses the target's own Stryker when it is version 10.x and its runner package (`@stryker-mutator/vitest-runner` or `@stryker-mutator/jest-runner`) is installed. Otherwise it installs its own copy (about 53 MB, once per repo) into `<repo>/.codemate/tools/stryker-10.1.1-<runner>/`. That directory is a cache: it is kept between runs, git-ignored with the rest of `.codemate/`, and safe to delete.
+- **Sandboxes.** Each batch runs in a sandbox under the system temp dir, `codemate/<run id>-<hash>/...`, removed after the batch. The repo is never modified.
+- **Batches.** The test map from the coverage run groups changed lines by the test files that cover them; each batch mutates those lines and runs only those test files. Jest coverage runs `jest --runTestsByPath <file>` so the map is per file.
+- **Parallelism.** Batches run in parallel under the one `--jobs` budget. `[mutation] parallel = false` runs one batch at a time with Stryker concurrency 1.
+- **`class_string_pattern`.** Mutants that only change a class-name string (for example Tailwind utilities) are dropped by the engine and listed as "Dismissed by the engine" in the report. The default pattern matches Tailwind-prefixed class strings; set `""` to disable the filter.
+- **`CODEMATE_WORKER`.** Every coverage test process and every Stryker batch gets `CODEMATE_WORKER=<n>` in its environment, unique among what runs at that moment; use it to pick a port or database name. Inside one batch with Stryker concurrency above 1, Stryker's own test-runner processes share the batch's number; a project that needs per-process isolation should combine it with Stryker's per-worker variable, `STRYKER_MUTATOR_WORKER`.
+
+Findings: `CM-MUT` (phase 1, one per line with surviving mutants; high on changed lines, medium elsewhere) and a partial-coverage `CM-COV` titled "Line N: a mutant no test reaches" / "Line N: k mutants no test reaches" (phase 4). The agent judges them: a mutant judged relevant moves to "Phase 2 - Relevant mutants" in the report; noise goes to Dismissed.
+
+Limitations:
+
+- `node:test` roots are not mutated yet (M3); Python mutation is M4.
+- A root whose vitest is not installed at the repo top cannot use Codemate's own Stryker; add Stryker 10 to that root's devDependencies.
+- A root in a subdirectory whose dependencies are hoisted to the repo-top `node_modules` cannot resolve them from the temp-dir sandbox yet.
+- Vitest's coverage run filters test files by substring, so two test files whose paths end the same way (`test/a.test.ts` and `legacy/test/a.test.ts`) can mix their coverage.
 
 ## Runs
 
@@ -149,6 +201,7 @@ Each review writes to `<repo>/.codemate/runs/<id>/`, where `<id>` is a UTC times
 | `findings.jsonl` | findings from the tools |
 | `annotations.jsonl` | the agent's annotations and the findings it added |
 | `raw/` | raw tool output |
+| `engine.log` | the background engine's output (with `--detach`) |
 | `report.md`, `report.html` | the rendered report |
 
 ## Rules
@@ -164,8 +217,7 @@ Each review writes to `<repo>/.codemate/runs/<id>/`, where `<id>` is a UTC times
 | `CM-CONV` | 4 | agent (`add-finding`) |
 | `CM-N1-SUSPECT` | 5 | agent (`add-finding`) |
 
-## Not in M1
+## Not yet
 
-- Mutation testing (phases 1 and 2, `CM-MUT`): reported as skipped, arrives in M2.
+- Mutation of `node:test` roots (M3) and of Python (M4).
 - N+1 detection (phase 5, `CM-N1`, `CM-QCOUNT`): reported as skipped, arrives in M6. `CM-N1-SUSPECT` is only an agent-written hint.
-- `--detach` (running a review in the background).
