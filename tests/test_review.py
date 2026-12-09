@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -12,7 +11,7 @@ from codemate.cli import main
 from codemate.exec import CompletedCommand, SubprocessExecutor
 from codemate.review import ReviewOptions, review
 from codemate.store import RunStore
-from tests.helpers import FakeExecutor, make_fixture_repo
+from tests.helpers import FakeExecutor, make_fixture_repo, npm_ci_or_skip
 
 RUFF = json.loads((Path(__file__).parent / "data" / "ruff.json").read_text(encoding="utf-8"))
 
@@ -145,10 +144,8 @@ def test_python_fixture_end_to_end(tmp_path):
 
 @pytest.mark.slow
 def test_typescript_fixture_end_to_end(tmp_path):
-    if shutil.which("npx") is None or shutil.which("npm") is None:
-        pytest.skip("npm/npx not installed")
     repo = make_fixture_repo("ts-vitest", tmp_path)
-    subprocess.run(["npm", "ci"], cwd=repo, check=True, capture_output=True, shell=sys.platform == "win32")
+    npm_ci_or_skip(repo)
     h = review(repo, ReviewOptions(), executor=SubprocessExecutor())
     rules = {f.rule for f in h.read_findings()}
     assert {"CM-CPLX", "CM-PARAMS", "CM-DUP", "CM-COV", "CM-LINT"} <= rules

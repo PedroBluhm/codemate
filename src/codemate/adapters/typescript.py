@@ -5,6 +5,7 @@ from pathlib import Path
 
 from codemate.adapters import command_prefix, find_files, matches_any
 from codemate.adapters.eslint import EslintLinter
+from codemate.adapters.stryker import StrykerMutator
 from codemate.config import TestOverride
 from codemate.scope.roots import ProjectRoot
 
@@ -22,6 +23,7 @@ _ANY_TEST = [g for globs in _TEST_GLOBS.values() for g in globs]
 class TypeScriptAdapter:
     language = "typescript"
     linter = EslintLinter()
+    mutator = StrykerMutator()
 
     def is_test_file(self, path: str) -> bool:
         return matches_any(path, _ANY_TEST)

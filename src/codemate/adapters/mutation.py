@@ -4,6 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, Protocol
+
+if TYPE_CHECKING:
+    from codemate.exec import CommandExecutor
+    from codemate.phases.base import PhaseContext
+    from codemate.scope.roots import ProjectRoot
 
 
 @dataclass(frozen=True)
@@ -58,3 +65,56 @@ class Mutant:
             "covered_by": list(self.covered_by),
             "static": self.static,
         }
+
+
+class MutatorUnavailable(Exception):
+    """str(error) is the skip reason shown in the report."""
+
+
+@dataclass(frozen=True)
+class MutatorTool:
+    command: tuple[str, ...]  # argv prefix, e.g. ("node", "<abs>/@stryker-mutator/core/bin/stryker.js")
+    version: str
+    source: Literal["target", "codemate"]
+
+
+@dataclass
+class BatchResult:
+    mutants: list[Mutant]
+    raw_ref: str | None  # run-relative POSIX path of the raw report
+    error: str | None = None  # one line, when the batch failed
+
+
+class Mutator(Protocol):
+    tool: str
+
+    def skip_reason(self, root: ProjectRoot) -> str | None: ...
+
+    def setup(self, repo: Path, root: ProjectRoot, executor: CommandExecutor) -> MutatorTool:
+        """The tool to run; raises ``MutatorUnavailable`` when it cannot be found or installed."""
+        ...
+
+    def run_batch(
+        self, ctx: PhaseContext, root: ProjectRoot, tool: MutatorTool, batch: Batch,
+        concurrency: int, worker: int,
+    ) -> BatchResult: ...
+
+
+class UnsupportedMutator:
+    """A language without mutation testing yet: every root is skipped with ``reason``."""
+
+    def __init__(self, tool: str, reason: str) -> None:
+        self.tool = tool
+        self.reason = reason
+
+    def skip_reason(self, root: ProjectRoot) -> str | None:
+        return self.reason
+
+    def setup(self, repo: Path, root: ProjectRoot, executor: CommandExecutor) -> MutatorTool:
+        raise MutatorUnavailable(self.reason)
+
+    def run_batch(
+        self, ctx: PhaseContext, root: ProjectRoot, tool: MutatorTool, batch: Batch,
+        concurrency: int, worker: int,
+    ) -> BatchResult:
+        raise MutatorUnavailable(self.reason)

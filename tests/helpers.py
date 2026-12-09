@@ -1,8 +1,16 @@
 """Shared test helpers."""
 from __future__ import annotations
 
+import shutil
 import subprocess
+import sys
+from datetime import UTC, datetime
 from pathlib import Path
+
+import pytest
+
+from codemate.model import RunInfo
+from codemate.store import RunHandle, RunStore
 
 
 def lines(n: int) -> str:
@@ -20,10 +28,11 @@ def drop(text: str, start: int, end: int) -> str:
     return "".join(parts[: start - 1] + parts[end:])
 
 
-def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
+def git(repo: Path, *args: str) -> str:
+    """Run git in ``repo`` and return its stdout; a non-zero exit raises."""
+    return subprocess.run(
         ["git", *args], cwd=repo, check=True, capture_output=True, text=True, encoding="utf-8"
-    )
+    ).stdout
 
 
 def _apply(repo: Path, files: dict[str, str | None]) -> None:
@@ -46,19 +55,19 @@ def make_repo(
 ) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    _git(repo, "init", "-b", branch)
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "core.autocrlf", "false")
-    _git(repo, "config", "commit.gpgsign", "false")
+    git(repo, "init", "-b", branch)
+    git(repo, "config", "user.name", "Test")
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "config", "core.autocrlf", "false")
+    git(repo, "config", "commit.gpgsign", "false")
     _apply(repo, base)
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", "base")
-    _git(repo, "checkout", "-b", "feature")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", "base")
+    git(repo, "checkout", "-b", "feature")
     if head:
         _apply(repo, head)
-        _git(repo, "add", "-A")
-        _git(repo, "commit", "-m", "head")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-m", "head")
     if dirty:
         _apply(repo, dirty)
     if untracked:
@@ -82,6 +91,26 @@ def make_fixture_repo(name: str, tmp_path: Path) -> Path:
     return make_repo(
         tmp_path, _read_tree(FIXTURES / name / "base"), _read_tree(FIXTURES / name / "head")
     )
+
+
+def npm_ci_or_skip(repo: Path) -> None:
+    """Install ``repo``'s locked npm dependencies; skip the test when npm is missing or ``npm ci`` fails."""
+    if shutil.which("npx") is None or shutil.which("npm") is None:
+        pytest.skip("npm/npx not installed")
+    out = subprocess.run(
+        ["npm", "ci"], cwd=repo, check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        shell=sys.platform == "win32",
+    )
+    if out.returncode != 0:
+        tail = [line for line in (out.stderr or out.stdout).splitlines() if line.strip()]
+        pytest.skip(f"npm ci failed: {tail[-1] if tail else f'exit code {out.returncode}'}")
+
+
+def new_run_in(repo: Path) -> RunHandle:
+    """A fresh run under ``repo/.codemate/runs/`` with an empty phase list."""
+    store = RunStore(repo)
+    run_id = store.new_run_id(datetime.now(UTC))
+    return store.create_run(RunInfo(run_id, "running", "changed", "main", "", "", False, [], []))
 
 
 class FakeExecutor:
